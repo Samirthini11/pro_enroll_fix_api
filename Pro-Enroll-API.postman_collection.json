@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "e9b6f8f8-9c84-4dd2-89f1-6e3bb1b4f0f1",
     "name": "Pro-Enroll API (Bearer Token)",
-    "description": "Pro-Enroll + Pro-Fix Customer API with **JWT Bearer token** auth.\n\n## Import\n1. `Pro-Enroll-API.postman_collection.json` (this file)\n2. `Pro-Enroll-API-Live.postman_environment.json` (or Local)\n3. Select environment: **Pro-Enroll Live**\n\n## Get a token\n1. **01 Get Token → Send OTP** — saves `request_id` + `otp` (when `debug_otp` in response)\n2. **01 Get Token → Verify OTP** — saves `access_token` + `refresh_token`\n3. All **🔒 Bearer** folders use `Authorization: Bearer {{access_token}}` automatically\n\n## base_url\n`http://98.93.105.128/pro_enroll_api`\n\nDocs: `docs/POSTMAN_LIVE_FULL_REFERENCE.md`",
+    "description": "Pro-Enroll + Pro-Fix Customer API with **JWT Bearer token** auth (all `/v1/*` routes).\n\n## Import\n1. `Pro-Enroll-API.postman_collection.json` (this file)\n2. `Pro-Enroll-API-Live.postman_environment.json` (or Local)\n3. Select environment: **Pro-Enroll Live**\n\n## Get a token\n1. **01 Get Token → Send OTP** — saves `request_id` + `otp` (when `debug_otp` in response)\n2. **01 Get Token → Verify OTP** — saves `access_token` + `refresh_token`\n3. Bearer folders use `Authorization: Bearer {{access_token}}`\n\n## Includes\nAuth · Screens (pro) · Customer · Push · Refer & Earn · Job chat · Admin · Reference `/v1/categories` & `/v1/cities`\n\nDocs: `docs/POSTMAN_LIVE_FULL_REFERENCE.md`",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -399,7 +399,9 @@
         { "name": "Onboard Category (GET)", "request": { "method": "GET", "url": "{{base_url}}/v1/screens/onboard-category" } },
         { "name": "Onboard Location (GET)", "request": { "method": "GET", "url": "{{base_url}}/v1/screens/onboard-location" } },
         { "name": "Onboard Fee (GET)", "request": { "method": "GET", "url": "{{base_url}}/v1/screens/onboard-fee" } },
-        { "name": "Home Help", "request": { "method": "GET", "url": "{{base_url}}/v1/screens/home-help" } }
+        { "name": "Home Help", "request": { "method": "GET", "url": "{{base_url}}/v1/screens/home-help" } },
+        { "name": "Categories (app)", "request": { "method": "GET", "url": "{{base_url}}/v1/categories" } },
+        { "name": "Cities (app)", "request": { "method": "GET", "url": "{{base_url}}/v1/cities" } }
       ]
     },
     {
@@ -495,7 +497,11 @@
           }
         },
         {
-          "name": "KYC Docs",
+          "name": "KYC Docs (GET)",
+          "request": { "method": "GET", "url": "{{base_url}}/v1/screens/kyc-docs" }
+        },
+        {
+          "name": "KYC Docs (POST)",
           "request": {
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
@@ -550,8 +556,39 @@
           }
         },
         {
-          "name": "Home Earnings",
+          "name": "Home Earnings (GET)",
           "request": { "method": "GET", "url": "{{base_url}}/v1/screens/home-earnings" }
+        },
+        {
+          "name": "Home Earnings (POST wallet)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"recharge_request\",\n  \"amount_paise\": 50000\n}" },
+            "url": "{{base_url}}/v1/screens/home-earnings"
+          }
+        },
+        {
+          "name": "Home Refer (GET)",
+          "request": { "method": "GET", "url": "{{base_url}}/v1/screens/home-refer" }
+        },
+        {
+          "name": "Home Refer — Apply code (POST)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"apply\",\n  \"referral_code\": \"PE123456\"\n}" },
+            "url": "{{base_url}}/v1/screens/home-refer"
+          }
+        },
+        {
+          "name": "Experience edit request (POST)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Need to update years of experience\"\n}" },
+            "url": "{{base_url}}/v1/screens/home-help/experience-edit-request"
+          }
         },
         {
           "name": "Home Profile (GET)",
@@ -563,6 +600,15 @@
             "method": "PUT",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": { "mode": "raw", "raw": "{\n  \"display_name\": \"Pro User\",\n  \"language\": \"en\"\n}" },
+            "url": "{{base_url}}/v1/screens/home-profile"
+          }
+        },
+        {
+          "name": "Home Profile (POST ping-location)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"ping_location\",\n  \"latitude\": 11.9416,\n  \"longitude\": 79.8083\n}" },
             "url": "{{base_url}}/v1/screens/home-profile"
           }
         }
@@ -599,6 +645,16 @@
           }
         },
         { "name": "Booking Detail", "request": { "method": "GET", "url": "{{base_url}}/v1/customer/bookings/{{booking_id}}" } },
+        { "name": "Booking Cancel", "request": { "method": "POST", "url": "{{base_url}}/v1/customer/bookings/{{booking_id}}/cancel" } },
+        {
+          "name": "Pay Visit Fee",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": "{{base_url}}/v1/customer/bookings/{{booking_id}}/pay-visit-fee"
+          }
+        },
         { "name": "Booking Complete", "request": { "method": "POST", "url": "{{base_url}}/v1/customer/bookings/{{booking_id}}/complete" } },
         {
           "name": "Booking Rating",
@@ -627,6 +683,98 @@
             "body": { "mode": "raw", "raw": "{\n  \"photo_url\": \"https://example.com/photo.jpg\"\n}" },
             "url": "{{base_url}}/v1/customer/profile/photo"
           }
+        }
+      ]
+    },
+    {
+      "name": "Job Chat (Bearer)",
+      "description": "Pro or customer JWT for the same user on an active booking. Set {{booking_id}} from create booking.",
+      "item": [
+        {
+          "name": "Job Chat (GET)",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/v1/bookings/{{booking_id}}/chat?after_id=0"
+          }
+        },
+        {
+          "name": "Job Chat — Send message (POST)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"body\": \"Hello, I am on the way.\"\n}" },
+            "url": "{{base_url}}/v1/bookings/{{booking_id}}/chat"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Admin",
+      "auth": { "type": "noauth" },
+      "description": "Run Admin Login first; paste `access_token` from response into environment (admin JWT).",
+      "item": [
+        {
+          "name": "Admin Login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "try {",
+                  "  const d = pm.response.json().data || pm.response.json();",
+                  "  const tok = d.access_token || (d.tokens && d.tokens.access_token);",
+                  "  if (tok) { pm.environment.set('access_token', tok); pm.collectionVariables.set('access_token', tok); }",
+                  "} catch (e) {}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@proenroll.in\",\n  \"password\": \"admin123\"\n}"
+            },
+            "url": "{{base_url}}/v1/auth/admin/login"
+          }
+        },
+        {
+          "name": "Dashboard",
+          "request": { "method": "GET", "url": "{{base_url}}/v1/admin/dashboard" }
+        },
+        {
+          "name": "KYC queue",
+          "request": { "method": "GET", "url": "{{base_url}}/v1/admin/kyc" }
+        },
+        {
+          "name": "Professionals",
+          "request": { "method": "GET", "url": "{{base_url}}/v1/admin/professionals" }
+        },
+        {
+          "name": "Customers",
+          "request": { "method": "GET", "url": "{{base_url}}/v1/admin/customers" }
+        },
+        {
+          "name": "Bookings",
+          "request": { "method": "GET", "url": "{{base_url}}/v1/admin/bookings" }
+        },
+        {
+          "name": "Bookings stats",
+          "request": { "method": "GET", "url": "{{base_url}}/v1/admin/bookings/stats" }
+        },
+        {
+          "name": "Categories",
+          "request": { "method": "GET", "url": "{{base_url}}/v1/admin/categories" }
+        },
+        {
+          "name": "Wallet recharges",
+          "request": { "method": "GET", "url": "{{base_url}}/v1/admin/wallet-recharges" }
+        },
+        {
+          "name": "Experience edit requests",
+          "request": { "method": "GET", "url": "{{base_url}}/v1/admin/experience-edit-requests" }
         }
       ]
     }

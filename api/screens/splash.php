@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ProEnroll\Api\Endpoints\Screens;
 
+use ProEnroll\Api\Config;
 use ProEnroll\Api\Endpoints\ScreenHandler;
 use ProEnroll\Api\Http\Request;
 use ProEnroll\Api\Http\Response;
@@ -21,9 +22,11 @@ final class SplashScreen extends ScreenHandler
             return;
         }
 
-        Response::ok([
+        $mapsKey = trim((string) Config::get('GOOGLE_MAPS_API_KEY', ''));
+
+        $payload = [
             'screen' => 'splash',
-            'app_name' => 'Pro-Enroll',
+            'app_name' => 'BookMyPro',
             'min_app_version' => '1.0.0',
             'default_language' => 'en',
             'supported_languages' => [
@@ -39,6 +42,15 @@ final class SplashScreen extends ScreenHandler
                 'otp_verify' => 'POST /v1/auth/otp/verify',
                 'header' => 'Authorization: Bearer <jwt>',
             ],
-        ]);
+        ];
+
+        if ($mapsKey !== '') {
+            $payload['maps'] = [
+                'provider' => 'google',
+                'api_key' => $mapsKey,
+            ];
+        }
+
+        Response::ok($payload);
     }
 }
