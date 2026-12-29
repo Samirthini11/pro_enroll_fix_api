@@ -12,7 +12,9 @@ use ProEnroll\Api\Services\AuthService;
 use ProEnroll\Api\Services\BookingPushNotifier;
 use ProEnroll\Api\Services\BookingRepository;
 use ProEnroll\Api\Services\ProRepository;
+use ProEnroll\Api\Services\DemandRepository;
 use ProEnroll\Api\Services\ServicePriceRepository;
+use ProEnroll\Api\Services\WorkingHoursRepository;
 
 /**
  * GET  /v1/customer/bookings
@@ -124,6 +126,42 @@ final class BookingsEndpoint
                 return;
             }
 
+            // Server-authoritative service area: exact pro pin (or city centre)
+            // vs the confirmed address. The app only gets a rounded centre, so
+            // allow 1 km on top of the pro's radius.
+            $proPinLat = $pro['home_lat'] !== null ? (float) $pro['home_lat'] : null;
+            $proPinLng = $pro['home_lng'] !== null ? (float) $pro['home_lng'] : null;
+            if ($proPinLat === null || $proPinLng === null) {
+                $proCity = \ProEnroll\Api\ReferenceData::cityById((int) $pro['city_id']);
+                $proPinLat = $proCity !== null ? (float) $proCity['latitude'] : null;
+                $proPinLng = $proCity !== null ? (float) $proCity['longitude'] : null;
+            }
+            if ($proPinLat !== null && $proPinLng !== null) {
+                $km = ProRepository::haversineKm($addressLat, $addressLng, $proPinLat, $proPinLng);
+                $radiusKm = max(1, (int) ($pro['work_radius_km'] ?? 5));
+                if ($km > $radiusKm + 1.0) {
+                    Response::fail(
+                        sprintf('This address is outside the professional\'s service area (%.1f km, max %d km).', $km, $radiusKm),
+                        422,
+                        'outside_service_area',
+                    );
+                    return;
+                }
+            }
+
+            // The visit must fall inside the pro's working hours (if they set any).
+            $hoursRepo = new WorkingHoursRepository();
+            $visitAt = (new \DateTimeImmutable('@' . $scheduledTs))->setTimezone(new \DateTimeZone('Asia/Kolkata'));
+            if (!$hoursRepo->isWorkingNow($proId, $visitAt)) {
+                Response::fail(
+                    'The professional does not work at that time. '
+                    . self::hoursSummary($hoursRepo->get($proId)['days']),
+                    422,
+                    'outside_working_hours',
+                );
+                return;
+            }
+
             $settings = new \ProEnroll\Api\Services\PlatformSettingsRepository();
             // Server-authoritative: use the pro's fee for this service category.
             $visitFeePaise = $settings->clampVisitFeePaise(
@@ -193,6 +231,16 @@ final class BookingsEndpoint
 
             BookingPushNotifier::newBookingForPro($pro, $row);
 
+            (new DemandRepository())->log(
+                $category,
+                $cityId,
+                $addressLat,
+                $addressLng,
+                $customerId,
+                'booking',
+                true,
+            );
+
             Response::ok(['booking' => $bookings->bookingPayload($row)], 201);
         } catch (\Throwable $e) {
             Response::fail(
@@ -201,5 +249,22 @@ final class BookingsEndpoint
                 'booking_create_failed',
             );
         }
+    }
+
+    /**
+     * "Working hours: Mon 09:00–18:00, Tue 09:00–18:00."
+     *
+     * @param list<array<string, mixed>> $days
+     */
+    private static function hoursSummary(array $days): string
+    {
+        $parts = [];
+        foreach ($days as $d) {
+            if ($d['enabled']) {
+                $parts[] = $d['name'] . ' ' . $d['start'] . '–' . $d['end'];
+            }
+        }
+
+        return $parts === [] ? '' : 'Working hours: ' . implode(', ', $parts) . '.';
     }
 }

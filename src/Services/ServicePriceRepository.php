@@ -206,4 +206,172 @@ final class ServicePriceRepository
              WHERE id = ?'
         )->execute([$total, $total, $bookingId]);
     }
+
+    // ---- Admin catalog editor -------------------------------------------
+
+    /**
+     * Whole catalog (inactive too) with how many pros offer each service.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function adminList(?string $categoryCode = null): array
+    {
+        if (!$this->isAvailable()) {
+            return [];
+        }
+        $where = $categoryCode !== null && $categoryCode !== '' ? 'WHERE s.category_code = ?' : '';
+        $stmt = $this->db->prepare(
+            "SELECT s.*, COUNT(p.id) AS pro_count
+             FROM category_services s
+             LEFT JOIN professional_service_prices p ON p.service_id = s.id
+             {$where}
+             GROUP BY s.id
+             ORDER BY s.category_code, s.sort_order, s.id"
+        );
+        $stmt->execute($where === '' ? [] : [$categoryCode]);
+
+        return array_map([self::class, 'adminPayload'], $stmt->fetchAll());
+    }
+
+    /**
+     * @param array<string, mixed> $d category_code, name_en, name_ta?, suggested_price_paise, sort_order?, is_active?
+     * @return array<string, mixed>
+     */
+    public function adminCreate(array $d): array
+    {
+        $category = trim((string) ($d['category_code'] ?? ''));
+        if (!(new CategoryRepository())->isValidCode($category)) {
+            throw new \InvalidArgumentException('Unknown or inactive category_code');
+        }
+        $clean = self::adminValidate($d, null);
+        $code = self::slug((string) ($d['code'] ?? '') !== '' ? (string) $d['code'] : $clean['name_en']);
+        if ($code === '') {
+            throw new \InvalidArgumentException('Could not make a code from the name; pass code (a-z, 0-9, _).');
+        }
+        $dup = $this->db->prepare('SELECT 1 FROM category_services WHERE category_code = ? AND code = ?');
+        $dup->execute([$category, $code]);
+        if ($dup->fetchColumn()) {
+            throw new \InvalidArgumentException("A service with code '{$code}' already exists in this category");
+        }
+        if ($clean['sort_order'] === null) {
+            $max = $this->db->prepare('SELECT COALESCE(MAX(sort_order), 0) FROM category_services WHERE category_code = ?');
+            $max->execute([$category]);
+            $clean['sort_order'] = (int) $max->fetchColumn() + 10;
+        }
+        $this->db->prepare(
+            'INSERT INTO category_services
+                (category_code, code, name_en, name_ta, suggested_price_paise, sort_order, is_active)
+             VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )->execute([
+            $category, $code, $clean['name_en'], $clean['name_ta'], $clean['suggested_price_paise'],
+            $clean['sort_order'], $clean['is_active'] ? 1 : 0,
+        ]);
+
+        return $this->adminFind((int) $this->db->lastInsertId()) ?? [];
+    }
+
+    /**
+     * Rename, re-price the suggestion, reorder or switch a service on/off.
+     * Pros' own prices are never changed. Switching off hides it from new
+     * bookings; existing bookings keep their copy.
+     *
+     * @param array<string, mixed> $d
+     * @return array<string, mixed>|null
+     */
+    public function adminUpdate(int $id, array $d): ?array
+    {
+        $existing = $this->adminFind($id);
+        if ($existing === null) {
+            return null;
+        }
+        $clean = self::adminValidate($d, $existing);
+        $this->db->prepare(
+            'UPDATE category_services
+             SET name_en = ?, name_ta = ?, suggested_price_paise = ?, sort_order = ?, is_active = ?
+             WHERE id = ?'
+        )->execute([
+            $clean['name_en'], $clean['name_ta'], $clean['suggested_price_paise'],
+            $clean['sort_order'] ?? $existing['sort_order'], $clean['is_active'] ? 1 : 0, $id,
+        ]);
+
+        return $this->adminFind($id);
+    }
+
+    /** @return array<string, mixed>|null */
+    private function adminFind(int $id): ?array
+    {
+        $stmt = $this->db->prepare(
+            'SELECT s.*, (SELECT COUNT(*) FROM professional_service_prices p WHERE p.service_id = s.id) AS pro_count
+             FROM category_services s WHERE s.id = ?'
+        );
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+
+        return $row ? self::adminPayload($row) : null;
+    }
+
+    /**
+     * @param array<string, mixed> $d
+     * @param array<string, mixed>|null $existing
+     * @return array{name_en: string, name_ta: string, suggested_price_paise: int, sort_order: ?int, is_active: bool}
+     */
+    private static function adminValidate(array $d, ?array $existing): array
+    {
+        $name = trim((string) ($d['name_en'] ?? $existing['name_en'] ?? ''));
+        if ($name === '' || mb_strlen($name) > 100) {
+            throw new \InvalidArgumentException('name_en is required (up to 100 characters)');
+        }
+        $nameTa = trim((string) ($d['name_ta'] ?? $existing['name_ta'] ?? ''));
+        if (mb_strlen($nameTa) > 160) {
+            throw new \InvalidArgumentException('name_ta is too long (up to 160 characters)');
+        }
+        $price = (int) ($d['suggested_price_paise'] ?? $existing['suggested_price_paise'] ?? 0);
+        if ($price < self::MIN_PRICE_PAISE || $price > self::MAX_PRICE_PAISE) {
+            throw new \InvalidArgumentException(sprintf(
+                'Suggested price must be between ₹%d and ₹%d',
+                intdiv(self::MIN_PRICE_PAISE, 100),
+                intdiv(self::MAX_PRICE_PAISE, 100),
+            ));
+        }
+        $sort = isset($d['sort_order']) && is_numeric($d['sort_order'])
+            ? max(0, min(65535, (int) $d['sort_order'])) : null;
+        $active = array_key_exists('is_active', $d)
+            ? filter_var($d['is_active'], FILTER_VALIDATE_BOOLEAN)
+            : (bool) ($existing['is_active'] ?? true);
+
+        return [
+            'name_en' => $name,
+            'name_ta' => $nameTa,
+            'suggested_price_paise' => $price,
+            'sort_order' => $sort,
+            'is_active' => $active,
+        ];
+    }
+
+    private static function slug(string $s): string
+    {
+        $s = strtolower(trim($s));
+        $s = (string) preg_replace('/[^a-z0-9]+/', '_', $s);
+
+        return substr(trim($s, '_'), 0, 48);
+    }
+
+    /**
+     * @param array<string, mixed> $r
+     * @return array<string, mixed>
+     */
+    private static function adminPayload(array $r): array
+    {
+        return [
+            'id' => (int) $r['id'],
+            'category_code' => (string) $r['category_code'],
+            'code' => (string) $r['code'],
+            'name_en' => (string) $r['name_en'],
+            'name_ta' => (string) $r['name_ta'],
+            'suggested_price_paise' => (int) $r['suggested_price_paise'],
+            'sort_order' => (int) $r['sort_order'],
+            'is_active' => (bool) $r['is_active'],
+            'pro_count' => (int) ($r['pro_count'] ?? 0),
+        ];
+    }
 }

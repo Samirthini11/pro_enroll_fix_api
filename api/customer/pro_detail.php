@@ -7,6 +7,9 @@ namespace ProEnroll\Api\Endpoints\Customer;
 use ProEnroll\Api\Http\Request;
 use ProEnroll\Api\Http\Response;
 use ProEnroll\Api\ReferenceData;
+use ProEnroll\Api\Middleware\JwtTokenMiddleware;
+use ProEnroll\Api\Services\AuthService;
+use ProEnroll\Api\Services\FavoriteProRepository;
 use ProEnroll\Api\Services\ProRepository;
 
 /** GET /v1/customer/pros/{id} */
@@ -38,6 +41,19 @@ final class ProDetailEndpoint
             if ($c['code'] === $detail['primary_category_code']) {
                 $detail['primary_category_name'] = $c['name_en'];
                 break;
+            }
+        }
+
+        // Signed-in customers also learn whether this pro is in their favourites.
+        $detail['is_favorite'] = false;
+        if (JwtTokenMiddleware::optional($request) && !empty($request->authUser['sub'])) {
+            try {
+                $customerId = (new AuthService())->resolveCustomerId($request);
+                if ($customerId !== null) {
+                    $detail['is_favorite'] = (new FavoriteProRepository())->isFavorite($customerId, $proId);
+                }
+            } catch (\Throwable) {
+                // keep false
             }
         }
 

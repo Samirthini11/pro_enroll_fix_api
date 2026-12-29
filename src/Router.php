@@ -6,6 +6,8 @@ namespace ProEnroll\Api;
 
 use ProEnroll\Api\Endpoints\Admin\AdminBookingsEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminCategoriesEndpoint;
+use ProEnroll\Api\Endpoints\Admin\AdminCategoryServicesEndpoint;
+use ProEnroll\Api\Endpoints\Admin\AdminCoverageEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminCustomersEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminDashboardEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminDocumentsEndpoint;
@@ -41,8 +43,13 @@ use ProEnroll\Api\Endpoints\Screens\OnboardCategoryScreen;
 use ProEnroll\Api\Endpoints\Screens\OnboardExperienceScreen;
 use ProEnroll\Api\Endpoints\Screens\OnboardFeeScreen;
 use ProEnroll\Api\Endpoints\Screens\OnboardLocationScreen;
+use ProEnroll\Api\Endpoints\Screens\ProDemandScreen;
 use ProEnroll\Api\Endpoints\Screens\ServicePricesScreen;
+use ProEnroll\Api\Endpoints\Screens\WorkingHoursScreen;
+use ProEnroll\Api\Endpoints\Customer\AddressesEndpoint;
 use ProEnroll\Api\Endpoints\Customer\BookingDetailEndpoint;
+use ProEnroll\Api\Endpoints\Customer\DemandEndpoint;
+use ProEnroll\Api\Endpoints\Customer\FavoritesEndpoint;
 use ProEnroll\Api\Endpoints\Customer\BookingsEndpoint;
 use ProEnroll\Api\Endpoints\Customer\CategoriesEndpoint;
 use ProEnroll\Api\Endpoints\Customer\CategoryAvailabilityEndpoint;
@@ -92,6 +99,9 @@ final class Router
         'PUT /v1/screens/onboard-fee' => OnboardFeeScreen::class,
         'GET /v1/screens/service-prices' => ServicePricesScreen::class,
         'PUT /v1/screens/service-prices' => ServicePricesScreen::class,
+        'GET /v1/screens/working-hours' => WorkingHoursScreen::class,
+        'PUT /v1/screens/working-hours' => WorkingHoursScreen::class,
+        'GET /v1/screens/demand' => ProDemandScreen::class,
         'GET /v1/screens/kyc-intro' => KycIntroScreen::class,
         'POST /v1/screens/kyc-aadhaar' => KycAadhaarScreen::class,
         'POST /v1/screens/kyc-selfie' => KycSelfieScreen::class,
@@ -122,6 +132,10 @@ final class Router
         'POST /v1/customer/bookings' => BookingsEndpoint::class,
         'GET /v1/customer/profile' => ProfileEndpoint::class,
         'PUT /v1/customer/profile' => ProfileEndpoint::class,
+        'GET /v1/customer/addresses' => AddressesEndpoint::class,
+        'POST /v1/customer/addresses' => AddressesEndpoint::class,
+        'GET /v1/customer/favorites' => FavoritesEndpoint::class,
+        'POST /v1/customer/demand' => DemandEndpoint::class,
         'GET /v1/admin/dashboard' => AdminDashboardEndpoint::class,
         'GET /v1/admin/kyc' => AdminKycEndpoint::class,
         'GET /v1/admin/documents' => AdminDocumentsEndpoint::class,
@@ -131,6 +145,9 @@ final class Router
         'GET /v1/admin/experience-edit-requests' => AdminExperienceEditRequestsEndpoint::class,
         'GET /v1/admin/categories' => AdminCategoriesEndpoint::class,
         'POST /v1/admin/categories' => AdminCategoriesEndpoint::class,
+        'GET /v1/admin/category-services' => AdminCategoryServicesEndpoint::class,
+        'POST /v1/admin/category-services' => AdminCategoryServicesEndpoint::class,
+        'GET /v1/admin/coverage' => AdminCoverageEndpoint::class,
         'GET /v1/admin/bookings/stats' => AdminBookingsEndpoint::class,
         'GET /v1/admin/bookings' => AdminBookingsEndpoint::class,
     ];
@@ -196,6 +213,21 @@ final class Router
 
         if (preg_match('#^POST /v1/customer/bookings/(\d+)/rating$#', $key, $m)) {
             (new BookingDetailEndpoint())->handle($request, (int) $m[1]);
+            return;
+        }
+
+        if (preg_match('#^(PUT|DELETE) /v1/customer/addresses/(\d+)$#', $key, $m)) {
+            (new AddressesEndpoint())->handle($request, (int) $m[2]);
+            return;
+        }
+
+        if (preg_match('#^(POST|DELETE) /v1/customer/favorites/(\d+)$#', $key, $m)) {
+            (new FavoritesEndpoint())->handle($request, (int) $m[2]);
+            return;
+        }
+
+        if (preg_match('#^PUT /v1/admin/category-services/(\d+)$#', $key, $m)) {
+            (new AdminCategoryServicesEndpoint())->handle($request, (int) $m[1]);
             return;
         }
 

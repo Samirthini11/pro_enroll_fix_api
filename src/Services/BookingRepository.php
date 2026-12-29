@@ -735,6 +735,45 @@ final class BookingRepository
             'can_mark_completed' => false,
             'can_pay_visit_fee' => empty($row['visit_fee_paid']) && ($row['status'] ?? '') === 'awaiting_payment',
             'tracking' => self::trackingPayload($row),
+            // Customer-only: the code the pro needs to start work. Present only
+            // after the pro has arrived and requested it (SMS may not arrive).
+            'start_otp' => $this->customerStartOtp($row),
+        ];
+    }
+
+    public const START_OTP_MAX_ATTEMPTS = 5;
+
+    /**
+     * Current start-work OTP for the customer's booking view.
+     *
+     * @param array<string, mixed> $row
+     * @return array{code: string, expires_at: ?string}|null
+     */
+    private function customerStartOtp(array $row): ?array
+    {
+        if (($row['status'] ?? '') !== 'arrived' || empty($row['id'])) {
+            return null;
+        }
+        try {
+            $this->ensureStartOtpTable();
+            $stmt = $this->db->prepare(
+                'SELECT otp_code, expires_at FROM booking_start_otps
+                 WHERE booking_id = ? AND verified_at IS NULL
+                   AND expires_at > NOW() AND attempt_count < ?
+                 ORDER BY id DESC LIMIT 1'
+            );
+            $stmt->execute([(int) $row['id'], self::START_OTP_MAX_ATTEMPTS]);
+            $otp = $stmt->fetch();
+        } catch (\Throwable) {
+            return null;
+        }
+        if ($otp === false) {
+            return null;
+        }
+
+        return [
+            'code' => (string) $otp['otp_code'],
+            'expires_at' => IstTime::format((string) $otp['expires_at']),
         ];
     }
 
@@ -1635,7 +1674,7 @@ final class BookingRepository
 
         $this->ensureStartOtpTable();
         $stmt = $this->db->prepare(
-            'SELECT id, phone_e164, otp_code, expires_at, verified_at
+            'SELECT id, phone_e164, otp_code, expires_at, verified_at, attempt_count
              FROM booking_start_otps
              WHERE request_id = ? AND booking_id = ?
              LIMIT 1'
@@ -1650,6 +1689,9 @@ final class BookingRepository
         }
         if (strtotime((string) $otpRow['expires_at']) < time()) {
             throw new \InvalidArgumentException('OTP expired — request a new one');
+        }
+        if ((int) ($otpRow['attempt_count'] ?? 0) >= self::START_OTP_MAX_ATTEMPTS) {
+            throw new \InvalidArgumentException('Too many wrong tries — send a new OTP');
         }
 
         $this->db->prepare(

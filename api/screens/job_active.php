@@ -145,6 +145,20 @@ final class JobActiveScreen extends ScreenHandler
                     return;
                 }
 
+                // "I've arrived" only works at the customer's location.
+                if ((string) $status === 'arrived') {
+                    $gate = self::arrivalCheck(
+                        $active,
+                        $locationUpdated ? $lat : null,
+                        $locationUpdated ? $lng : null,
+                        $this->pros->findById($proId) ?? $pro,
+                    );
+                    if ($gate !== null) {
+                        Response::fail($gate['message'], 422, $gate['code']);
+                        return;
+                    }
+                }
+
                 if ((string) $status === 'in_progress'
                     && !$bookings->isStartWorkVerified($bookingId)
                 ) {
@@ -377,6 +391,54 @@ final class JobActiveScreen extends ScreenHandler
 
         Response::fail('Method not allowed', 405);
 
+    }
+
+    /**
+     * Pro must be within ARRIVE_MAX_METERS (default 300 m) of the booking pin
+     * to mark arrived. Uses the GPS sent with this request, else a location
+     * ping from the last 3 minutes. Old bookings without a pin are not checked.
+     *
+     * @param array<string, mixed> $booking
+     * @param array<string, mixed> $pro
+     * @return array{code: string, message: string}|null null = allowed
+     */
+    private static function arrivalCheck(array $booking, ?float $lat, ?float $lng, array $pro): ?array
+    {
+        $destLat = isset($booking['address_lat']) && $booking['address_lat'] !== null ? (float) $booking['address_lat'] : null;
+        $destLng = isset($booking['address_lng']) && $booking['address_lng'] !== null ? (float) $booking['address_lng'] : null;
+        if ($destLat === null || $destLng === null) {
+            return null;
+        }
+
+        if ($lat === null || $lng === null) {
+            $at = $pro['last_location_at'] ?? null;
+            $fresh = $at !== null && strtotime((string) $at) >= time() - 180;
+            if ($fresh && isset($pro['last_lat'], $pro['last_lng'])) {
+                $lat = (float) $pro['last_lat'];
+                $lng = (float) $pro['last_lng'];
+            }
+        }
+        if ($lat === null || $lng === null) {
+            return [
+                'code' => 'location_required',
+                'message' => 'Turn on GPS so we can confirm you have reached the customer.',
+            ];
+        }
+
+        $maxMeters = max(50, (int) \ProEnroll\Api\Config::get('ARRIVE_MAX_METERS', '300'));
+        $meters = \ProEnroll\Api\Services\ProRepository::haversineKm($lat, $lng, $destLat, $destLng) * 1000;
+        if ($meters > $maxMeters) {
+            $away = $meters >= 1000
+                ? sprintf('%.1f km', $meters / 1000)
+                : sprintf('%d m', (int) round($meters / 10) * 10);
+
+            return [
+                'code' => 'not_at_location',
+                'message' => "You are {$away} from the customer. Mark arrived when you reach the location.",
+            ];
+        }
+
+        return null;
     }
 
 }

@@ -651,6 +651,7 @@ final class ProRepository
                   AND p.kyc_status = \'verified\''
             . $heldFilter
             . $presenceFilter
+            . (new WorkingHoursRepository())->sqlNowFilter('p')
             . $busyProFilter
             . $selfFilter;
 
@@ -814,7 +815,9 @@ final class ProRepository
         return [
             'id' => (string) $pro['id'],
             'full_name' => $pro['full_name'],
-            'phone_e164' => $pro['phone_e164'] ?? null,
+            // Public payload (search / pro page, no login needed): never the full
+            // number. Customers get it on their booking once they've booked.
+            'phone_e164' => null,
             'phone_masked' => self::maskPhone($pro['phone_e164'] ?? ''),
             'city_id' => $cityId,
             'work_radius_km' => (int) $pro['work_radius_km'],
@@ -834,8 +837,10 @@ final class ProRepository
             'pro_score' => (int) $pro['pro_score'],
             'profile_photo_url' => $this->resolveProfilePhotoUrl((int) $pro['id']),
             'distance_km' => $dist,
-            'home_lat' => $proLat,
-            'home_lng' => $proLng,
+            // Service-area centre, rounded to 2 decimals (~1 km) so a pro's
+            // exact home is never published. Distances above use the exact pin.
+            'home_lat' => $proLat !== null ? round($proLat, 2) : null,
+            'home_lng' => $proLng !== null ? round($proLng, 2) : null,
             'primary_category_code' => $primary,
             'skills' => array_map(fn ($s) => [
                 'category_code' => $s['category_code'],
@@ -930,6 +935,12 @@ final class ProRepository
             $ttl = self::ONLINE_PRESENCE_TTL_MINUTES;
             $onlineExpr .= " AND p.last_seen_at IS NOT NULL AND p.last_seen_at >= (NOW() - INTERVAL {$ttl} MINUTE)";
         }
+        // Outside working hours a pro still covers the area (tile stays on)
+        // but does not count as online.
+        $hoursFilter = (new WorkingHoursRepository())->sqlNowFilter('p');
+        if ($hoursFilter !== '') {
+            $onlineExpr .= ' ' . $hoursFilter;
+        }
 
         // Same bounding-box prefilter as the GPS search.
         $boxKm = self::MAX_WORK_RADIUS_KM + 5;
@@ -1022,9 +1033,36 @@ final class ProRepository
         );
         if ($payload !== null) {
             $payload['services'] = (new ServicePriceRepository())->offeredByProfessional($id);
+            $payload['online_now'] = $this->isOnlineNow($pro);
+            $hours = (new WorkingHoursRepository())->get($id);
+            $payload['working_hours'] = $hours['set'] ? $hours['days'] : null;
         }
 
         return $payload;
+    }
+
+    /**
+     * Bookable right now: switch on, recent heartbeat, approved, not paused,
+     * and inside their working hours (if they set any).
+     *
+     * @param array<string, mixed> $pro Row from professionals
+     */
+    public function isOnlineNow(array $pro): bool
+    {
+        if ((int) ($pro['is_available'] ?? 0) !== 1 || ($pro['kyc_status'] ?? '') !== 'verified') {
+            return false;
+        }
+        if ((int) ($pro['listing_held'] ?? 0) === 1) {
+            return false;
+        }
+        if ($this->hasLastSeenColumn()) {
+            $seen = $pro['last_seen_at'] ?? null;
+            if ($seen === null || strtotime((string) $seen) < time() - self::ONLINE_PRESENCE_TTL_MINUTES * 60) {
+                return false;
+            }
+        }
+
+        return (new WorkingHoursRepository())->isWorkingNow((int) $pro['id']);
     }
 
     public static function maskPhone(string $phone): string

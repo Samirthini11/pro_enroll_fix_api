@@ -30,8 +30,7 @@ final class OtpService
     {
         $phone = $this->normalizePhone($phoneE164);
         $purpose = $purpose === 'sign_in' ? 'sign_in' : 'sign_up';
-        // $otp = (string) random_int(100000, 999999);
-        $otp = '123456';
+        $otp = $this->codeFor($phone);
         $requestId = bin2hex(random_bytes(16));
         $ttl = (int) Config::get('OTP_EXPIRY_SECONDS', '600');
 
@@ -62,7 +61,11 @@ final class OtpService
             'purpose' => $purpose,
         ];
 
-        if (Config::bool('OTP_DEBUG_RETURN', false) || Config::bool('APP_DEBUG', false)) {
+        // Never hand the code back in production, whatever the debug flags say.
+        $isProduction = strtolower((string) Config::get('APP_ENV', 'production')) === 'production';
+        if (!$isProduction
+            && (Config::bool('OTP_DEBUG_RETURN', false) || Config::bool('APP_DEBUG', false))
+        ) {
             $result['debug_otp'] = $otp;
         }
 
@@ -92,6 +95,11 @@ final class OtpService
             return null;
         }
 
+        // Stop guessing: a 6-digit code is only safe with a small attempt cap.
+        if ((int) ($row['attempt_count'] ?? 0) >= self::MAX_ATTEMPTS) {
+            return null;
+        }
+
         $this->db->prepare(
             'UPDATE otp_requests SET attempt_count = attempt_count + 1 WHERE request_id = ?'
         )->execute([$requestId]);
@@ -108,6 +116,32 @@ final class OtpService
             'phone_e164' => (string) $row['phone_e164'],
             'purpose' => (string) $row['purpose'],
         ];
+    }
+
+    /** Wrong codes allowed per OTP request before it is dead. */
+    private const MAX_ATTEMPTS = 5;
+
+    /**
+     * Random 6-digit code, except:
+     *  - OTP_TEST_PHONES (comma-separated E.164) get OTP_TEST_CODE — for
+     *    Play Store review / QA accounts only;
+     *  - OTP_FIXED_CODE, if set, is used for everyone. Temporary switch while
+     *    no SMS delivery is live; remove it from .env once SMS works.
+     */
+    private function codeFor(string $phone): string
+    {
+        $testPhones = array_filter(array_map('trim', explode(',', (string) Config::get('OTP_TEST_PHONES', ''))));
+        $testCode = (string) Config::get('OTP_TEST_CODE', '');
+        if ($testCode !== '' && in_array($phone, $testPhones, true)) {
+            return $testCode;
+        }
+
+        $fixed = (string) Config::get('OTP_FIXED_CODE', '');
+        if (preg_match('/^\d{6}$/', $fixed) === 1) {
+            return $fixed;
+        }
+
+        return str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
     }
 
     private function deliverOtpMail(string $phoneE164, string $otp, int $ttlSeconds): void
