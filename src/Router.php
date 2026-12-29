@@ -45,6 +45,7 @@ use ProEnroll\Api\Endpoints\Screens\ServicePricesScreen;
 use ProEnroll\Api\Endpoints\Customer\BookingDetailEndpoint;
 use ProEnroll\Api\Endpoints\Customer\BookingsEndpoint;
 use ProEnroll\Api\Endpoints\Customer\CategoriesEndpoint;
+use ProEnroll\Api\Endpoints\Customer\CategoryAvailabilityEndpoint;
 use ProEnroll\Api\Endpoints\Reference\CategoriesEndpoint as ReferenceCategoriesEndpoint;
 use ProEnroll\Api\Endpoints\Reference\CitiesEndpoint as ReferenceCitiesEndpoint;
 use ProEnroll\Api\Endpoints\Customer\CitiesEndpoint;
@@ -114,6 +115,7 @@ final class Router
         'GET /v1/categories' => ReferenceCategoriesEndpoint::class,
         'GET /v1/cities' => ReferenceCitiesEndpoint::class,
         'GET /v1/customer/categories' => CategoriesEndpoint::class,
+        'GET /v1/customer/categories/availability' => CategoryAvailabilityEndpoint::class,
         'GET /v1/customer/cities' => CitiesEndpoint::class,
         'GET /v1/customer/pros/search' => ProsSearchEndpoint::class,
         'GET /v1/customer/bookings' => BookingsEndpoint::class,

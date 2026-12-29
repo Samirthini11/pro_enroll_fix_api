@@ -897,6 +897,110 @@ final class ProRepository
         return $row ?: null;
     }
 
+    /**
+     * Which categories a customer at this location can book.
+     *
+     * A category is available when at least one approved (KYC verified, not
+     * paused) professional with that skill covers the customer: the distance
+     * from the pro's home pin (or their city centre) to the customer is within
+     * the pro's own work radius. Online status is reported separately so tiles
+     * don't flicker as pros go online/offline.
+     *
+     * Without GPS the city centre stands in for the customer.
+     *
+     * @return array{available: list<string>, pros: array<string, int>, online: array<string, int>}
+     */
+    public function categoryAvailability(int $cityId, ?float $lat, ?float $lng): array
+    {
+        // City-only (no GPS): also count every pro in that city, matching the
+        // city search (which does not apply work radius).
+        $sameCityCounts = $lat === null || $lng === null;
+        if ($lat === null || $lng === null) {
+            $city = \ProEnroll\Api\ReferenceData::cityById($cityId);
+            if ($city === null) {
+                return ['available' => [], 'pros' => [], 'online' => []];
+            }
+            $lat = (float) $city['latitude'];
+            $lng = (float) $city['longitude'];
+        }
+
+        $heldFilter = $this->hasListingHeldColumn() ? ' AND COALESCE(p.listing_held, 0) = 0' : '';
+        $onlineExpr = 'p.is_available = 1';
+        if ($this->hasLastSeenColumn()) {
+            $ttl = self::ONLINE_PRESENCE_TTL_MINUTES;
+            $onlineExpr .= " AND p.last_seen_at IS NOT NULL AND p.last_seen_at >= (NOW() - INTERVAL {$ttl} MINUTE)";
+        }
+
+        // Same bounding-box prefilter as the GPS search.
+        $boxKm = self::MAX_WORK_RADIUS_KM + 5;
+        $dLat = $boxKm / 111.0;
+        $dLng = $boxKm / max(0.01, 111.0 * cos(deg2rad($lat)));
+        $nearCityIds = self::cityIdsNear($lat, $lng, $boxKm);
+        if ($nearCityIds === []) {
+            $nearCityIds = [0];
+        }
+        $cityPlaceholders = implode(',', array_fill(0, count($nearCityIds), '?'));
+
+        $sql = "SELECT p.id, p.city_id, p.home_lat, p.home_lng, p.work_radius_km,
+                       ({$onlineExpr}) AS is_online, ps.category_code
+                FROM professionals p
+                INNER JOIN professional_skills ps ON ps.professional_id = p.id
+                WHERE p.full_name IS NOT NULL
+                  AND p.kyc_status = 'verified'{$heldFilter}
+                  AND (
+                    (p.home_lat IS NOT NULL AND p.home_lng IS NOT NULL
+                      AND p.home_lat BETWEEN ? AND ? AND p.home_lng BETWEEN ? AND ?)
+                    OR ((p.home_lat IS NULL OR p.home_lng IS NULL) AND p.city_id IN ({$cityPlaceholders}))
+                    OR p.city_id = ?
+                  )";
+        $stmt = $this->db->prepare($sql);
+        $stmt->execute([
+            $lat - $dLat, $lat + $dLat, $lng - $dLng, $lng + $dLng,
+            ...$nearCityIds,
+            $sameCityCounts ? $cityId : 0,
+        ]);
+
+        $pros = [];
+        $online = [];
+        $distanceCache = [];
+        foreach ($stmt->fetchAll() as $r) {
+            $proId = (int) $r['id'];
+            if (!array_key_exists($proId, $distanceCache)) {
+                $pLat = $r['home_lat'] !== null ? (float) $r['home_lat'] : null;
+                $pLng = $r['home_lng'] !== null ? (float) $r['home_lng'] : null;
+                if ($pLat === null || $pLng === null) {
+                    $c = \ProEnroll\Api\ReferenceData::cityById((int) $r['city_id']);
+                    $pLat = $c !== null ? (float) $c['latitude'] : null;
+                    $pLng = $c !== null ? (float) $c['longitude'] : null;
+                }
+                $distanceCache[$proId] = ($pLat === null || $pLng === null)
+                    ? null
+                    : self::haversineKm($lat, $lng, $pLat, $pLng);
+            }
+            $dist = $distanceCache[$proId];
+            $radius = max(1, (int) $r['work_radius_km']);
+            $inCity = $sameCityCounts && (int) $r['city_id'] === $cityId;
+            if (!$inCity && ($dist === null || $dist > $radius)) {
+                continue;
+            }
+            $code = (string) $r['category_code'];
+            $pros[$code] = ($pros[$code] ?? 0) + 1;
+            if ((int) $r['is_online'] === 1) {
+                $online[$code] = ($online[$code] ?? 0) + 1;
+            }
+        }
+
+        // Keep the catalog order.
+        $available = [];
+        foreach (\ProEnroll\Api\ReferenceData::categories() as $c) {
+            if (isset($pros[$c['code']])) {
+                $available[] = (string) $c['code'];
+            }
+        }
+
+        return ['available' => $available, 'pros' => $pros, 'online' => $online];
+    }
+
     /** @return array<string, mixed>|null */
     public function customerDetail(
         int $id,
