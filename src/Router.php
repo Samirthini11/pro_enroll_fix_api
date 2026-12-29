@@ -41,6 +41,7 @@ use ProEnroll\Api\Endpoints\Screens\OnboardCategoryScreen;
 use ProEnroll\Api\Endpoints\Screens\OnboardExperienceScreen;
 use ProEnroll\Api\Endpoints\Screens\OnboardFeeScreen;
 use ProEnroll\Api\Endpoints\Screens\OnboardLocationScreen;
+use ProEnroll\Api\Endpoints\Screens\ServicePricesScreen;
 use ProEnroll\Api\Endpoints\Customer\BookingDetailEndpoint;
 use ProEnroll\Api\Endpoints\Customer\BookingsEndpoint;
 use ProEnroll\Api\Endpoints\Customer\CategoriesEndpoint;
@@ -88,6 +89,8 @@ final class Router
         'PUT /v1/screens/onboard-location' => OnboardLocationScreen::class,
         'GET /v1/screens/onboard-fee' => OnboardFeeScreen::class,
         'PUT /v1/screens/onboard-fee' => OnboardFeeScreen::class,
+        'GET /v1/screens/service-prices' => ServicePricesScreen::class,
+        'PUT /v1/screens/service-prices' => ServicePricesScreen::class,
         'GET /v1/screens/kyc-intro' => KycIntroScreen::class,
         'POST /v1/screens/kyc-aadhaar' => KycAadhaarScreen::class,
         'POST /v1/screens/kyc-selfie' => KycSelfieScreen::class,

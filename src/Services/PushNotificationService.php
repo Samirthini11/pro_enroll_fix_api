@@ -220,7 +220,7 @@ final class PushNotificationService
 
         return $this->sendToTokens(
             $tokens,
-            'Visit fee paid',
+            'Payment received',
             'Customer paid for booking' . ($code !== '' ? " {$code}" : '') . '.' . $creditText,
             [
                 'type' => 'visit_fee_paid',

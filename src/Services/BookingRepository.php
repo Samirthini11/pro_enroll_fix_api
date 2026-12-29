@@ -48,6 +48,28 @@ final class BookingRepository
      */
     public function create(array $data): array
     {
+        $services = is_array($data['services'] ?? null) ? $data['services'] : [];
+        if ($services === []) {
+            return $this->findById($this->insertBooking($data)) ?? [];
+        }
+
+        // Booking + its services are saved together or not at all.
+        $this->db->beginTransaction();
+        try {
+            $id = $this->insertBooking($data);
+            (new ServicePriceRepository())->attachToBooking($id, $services);
+            $this->db->commit();
+        } catch (\Throwable $e) {
+            $this->db->rollBack();
+            throw $e;
+        }
+
+        return $this->findById($id) ?? [];
+    }
+
+    /** @param array<string, mixed> $data */
+    private function insertBooking(array $data): int
+    {
         $code = 'PF-' . date('Y') . '-' . strtoupper(substr(bin2hex(random_bytes(3)), 0, 6));
         $visitFeePaid = !empty($data['visit_fee_paid']);
         $paymentMethod = trim((string) ($data['visit_fee_payment_method'] ?? ''));
@@ -103,8 +125,22 @@ final class BookingRepository
             ]);
         }
 
-        $id = (int) $this->db->lastInsertId();
-        return $this->findById($id) ?? [];
+        return (int) $this->db->lastInsertId();
+    }
+
+    /**
+     * Services picked for a booking (skips the query when there are none).
+     *
+     * @param array<string, mixed> $row
+     * @return list<array<string, mixed>>
+     */
+    private function servicesForRow(array $row): array
+    {
+        if ((int) ($row['services_total_paise'] ?? 0) <= 0) {
+            return [];
+        }
+
+        return (new ServicePriceRepository())->forBooking((int) $row['id']);
     }
 
     /**
@@ -662,6 +698,8 @@ final class BookingRepository
             'visit_fee_payment_method' => $row['visit_fee_payment_method'] ?? null,
             'final_amount_paise' => isset($row['final_amount_paise']) && $row['final_amount_paise'] !== null
                 ? (int) $row['final_amount_paise'] : null,
+            'services' => $this->servicesForRow($row),
+            'services_total_paise' => (int) ($row['services_total_paise'] ?? 0),
             'total_due_paise' => self::totalDuePaise($row),
             // Never expose platform commission / pro credit to customers.
             'status_label' => self::statusLabel((string) $row['status']),
@@ -941,6 +979,9 @@ final class BookingRepository
             'customer_phone_e164' => $isLive && $phone !== '' ? $phone : null,
             'customer_phone_masked' => $phone !== '' ? ProRepository::maskPhone($phone) : null,
             'visit_fee_paise' => (int) ($row['visit_fee_paise'] ?? 0),
+            'services' => $this->servicesForRow($row),
+            'services_total_paise' => (int) ($row['services_total_paise'] ?? 0),
+            'total_due_paise' => self::totalDuePaise($row),
             'pro_credit_paise' => isset($row['pro_credit_paise']) && $row['pro_credit_paise'] !== null
                 ? (int) $row['pro_credit_paise'] : null,
             'commission_paise' => isset($row['commission_paise']) && $row['commission_paise'] !== null
@@ -2381,11 +2422,18 @@ final class BookingRepository
             'customer_lng' => $row['address_lng'] !== null ? (float) $row['address_lng'] : null,
             'distance_km' => self::distanceKm($row, $proLat, $proLng),
             'visit_fee_paise' => (int) $row['visit_fee_paise'],
+            'services' => $this->servicesForRow($row),
+            'services_total_paise' => (int) ($row['services_total_paise'] ?? 0),
+            'total_due_paise' => self::totalDuePaise($row),
             'preferred_time' => IstTime::formatTs($scheduled),
             // Pro can accept/reject until the scheduled work start time.
             'expires_at' => IstTime::formatTs($scheduled),
             'created_at' => IstTime::formatTs($created),
-            'commission_preview' => $this->commissionPreviewForPro((int) $row['professional_id'], (int) $row['visit_fee_paise']),
+            'commission_preview' => $this->commissionPreviewForPro(
+                (int) $row['professional_id'],
+                (int) $row['visit_fee_paise'],
+                self::totalDuePaise($row),
+            ),
             'cancels_remaining_today' => $this->professionalDailyCancelsRemaining((int) ($row['professional_id'] ?? 0)),
             'daily_cancel_limit' => self::DAILY_CANCEL_LIMIT,
             'can_reject' => $this->professionalDailyCancelsRemaining((int) ($row['professional_id'] ?? 0)) > 0,
@@ -2395,14 +2443,15 @@ final class BookingRepository
     /**
      * @return array<string, mixed>
      */
-    private function commissionPreviewForPro(int $professionalId, int $visitFeePaise): array
+    private function commissionPreviewForPro(int $professionalId, int $visitFeePaise, ?int $totalPaise = null): array
     {
         $settings = new PlatformSettingsRepository();
         $remaining = $this->freeBookingsRemaining($professionalId);
         $percent = $settings->visitCommissionPercent();
         $isFree = $remaining > 0;
         $commission = $isFree ? 0 : (int) round($visitFeePaise * $percent / 100);
-        $credit = max(0, $visitFeePaise);
+        // Pro keeps the full amount; the platform fee is on the visit fee only.
+        $credit = max(0, $totalPaise ?? $visitFeePaise);
         $settingsName = $settings->companyUpiId();
 
         return [
@@ -2416,7 +2465,7 @@ final class BookingRepository
                 ? sprintf('Free booking — no wallet deduction (%d left)', $remaining)
                 : sprintf(
                     'Visit fee %s · Wallet −%s (%d%%)',
-                    '₹' . number_format($credit / 100, 0),
+                    '₹' . number_format($visitFeePaise / 100, 0),
                     '₹' . number_format($commission / 100, 0),
                     $percent,
                 ),
@@ -2441,12 +2490,19 @@ final class BookingRepository
             'customer_area_name' => $row['address_text'],
             'distance_km' => self::distanceKm($row, $proLat, $proLng),
             'visit_fee_paise' => (int) $row['visit_fee_paise'],
+            'services' => $this->servicesForRow($row),
+            'services_total_paise' => (int) ($row['services_total_paise'] ?? 0),
+            'total_due_paise' => self::totalDuePaise($row),
             'status' => self::dbStatusToApi((string) $row['status']),
             'final_amount_paise' => isset($row['final_amount_paise']) && $row['final_amount_paise'] !== null
                 ? (int) $row['final_amount_paise'] : null,
             'customer_lat' => $row['address_lat'] !== null ? (float) $row['address_lat'] : null,
             'customer_lng' => $row['address_lng'] !== null ? (float) $row['address_lng'] : null,
-            'commission_preview' => $this->commissionPreviewForPro((int) $row['professional_id'], (int) $row['visit_fee_paise']),
+            'commission_preview' => $this->commissionPreviewForPro(
+                (int) $row['professional_id'],
+                (int) $row['visit_fee_paise'],
+                self::totalDuePaise($row),
+            ),
             'pro_credit_paise' => isset($row['pro_credit_paise']) && $row['pro_credit_paise'] !== null
                 ? (int) $row['pro_credit_paise'] : null,
             'commission_paise' => (int) ($row['commission_paise'] ?? 0),

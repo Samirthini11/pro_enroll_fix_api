@@ -12,6 +12,7 @@ use ProEnroll\Api\Services\AuthService;
 use ProEnroll\Api\Services\BookingPushNotifier;
 use ProEnroll\Api\Services\BookingRepository;
 use ProEnroll\Api\Services\ProRepository;
+use ProEnroll\Api\Services\ServicePriceRepository;
 
 /**
  * GET  /v1/customer/bookings
@@ -143,6 +144,36 @@ final class BookingsEndpoint
                 return;
             }
 
+            // Optional services picked by the customer; prices always come from the DB.
+            $services = [];
+            $serviceIds = $request->input('service_ids');
+            if (is_array($serviceIds) && $serviceIds !== []) {
+                $wanted = array_values(array_unique(array_map('intval', $serviceIds)));
+                $services = array_values(array_filter(
+                    (new ServicePriceRepository())->offeredByProfessional($proId, $category),
+                    static fn (array $s): bool => in_array($s['id'], $wanted, true),
+                ));
+                if (count($services) !== count($wanted)) {
+                    Response::fail(
+                        'A selected service is no longer offered. Go back and choose again.',
+                        409,
+                        'service_unavailable',
+                    );
+                    return;
+                }
+                $expected = $request->input('services_total_paise');
+                if (is_numeric($expected)
+                    && (int) $expected !== array_sum(array_column($services, 'price_paise'))
+                ) {
+                    Response::fail(
+                        'Service prices have changed. Go back and check the new price.',
+                        409,
+                        'service_price_changed',
+                    );
+                    return;
+                }
+            }
+
             // Visit fee is collected after work is completed — not at booking time.
             $row = $bookings->create([
                 'customer_id' => $customerId,
@@ -157,6 +188,7 @@ final class BookingsEndpoint
                 'visit_fee_paid' => false,
                 'visit_fee_payment_method' => null,
                 'scheduled_at' => date('Y-m-d H:i:s', $scheduledTs),
+                'services' => $services,
             ]);
 
             BookingPushNotifier::newBookingForPro($pro, $row);

@@ -155,6 +155,28 @@ final class ProRepository
     /** Minutes without heartbeat before an "online" pro is hidden from customers. */
     public const ONLINE_PRESENCE_TTL_MINUTES = 15;
 
+    /** Upper bound of a pro's work radius (onboard_location clamps to 1..25 km). */
+    public const MAX_WORK_RADIUS_KM = 25;
+
+    /**
+     * IDs of reference cities whose centre is within $km of the point.
+     *
+     * @return list<int>
+     */
+    private static function cityIdsNear(float $lat, float $lng, float $km): array
+    {
+        $ids = [];
+        foreach (\ProEnroll\Api\ReferenceData::cities() as $c) {
+            if (!isset($c['latitude'], $c['longitude'])) {
+                continue;
+            }
+            if (self::haversineKm($lat, $lng, (float) $c['latitude'], (float) $c['longitude']) <= $km) {
+                $ids[] = (int) $c['id'];
+            }
+        }
+        return $ids;
+    }
+
     /** @var bool|null */
     private static ?bool $hasLastSeenColumn = null;
 
@@ -635,6 +657,32 @@ final class ProRepository
         if (!$useGeo) {
             $sql .= ' AND p.city_id = ?';
             $params[] = $cityId;
+        } else {
+            // Cheap bounding-box prefilter (max work radius + margin). The exact
+            // per-pro work-radius check runs below; this just keeps far-away pros
+            // (other cities/states) out of the PHP loop.
+            $boxKm = self::MAX_WORK_RADIUS_KM + 5;
+            $dLat = $boxKm / 111.0;
+            $dLng = $boxKm / max(0.01, 111.0 * cos(deg2rad($customerLat)));
+            // Pros without a saved home pin are placed at their city centre.
+            $nearCityIds = self::cityIdsNear($customerLat, $customerLng, $boxKm);
+            if ($nearCityIds === []) {
+                $nearCityIds = [0];
+            }
+            $cityPlaceholders = implode(',', array_fill(0, count($nearCityIds), '?'));
+            $sql .= " AND (
+                (p.home_lat IS NOT NULL AND p.home_lng IS NOT NULL
+                  AND p.home_lat BETWEEN ? AND ? AND p.home_lng BETWEEN ? AND ?)
+                OR ((p.home_lat IS NULL OR p.home_lng IS NULL) AND p.city_id IN ({$cityPlaceholders}))
+            )";
+            array_push(
+                $params,
+                $customerLat - $dLat,
+                $customerLat + $dLat,
+                $customerLng - $dLng,
+                $customerLng + $dLng,
+                ...$nearCityIds,
+            );
         }
 
         if ($categoryCode !== null && $categoryCode !== '') {
@@ -657,7 +705,9 @@ final class ProRepository
 
         // City-only search: use city center for distance labels/sorting, but do NOT
         // drop pros by work-radius (that wrongly hides e.g. Tindivanam after switching
-        // from Pondicherry). Radius enforce is only for live GPS "near me" search.
+        // from Pondicherry). Radius enforce is only for live GPS "near me" search:
+        // there we only list pros whose work area covers the customer, matching the
+        // "outside service area" check at booking time.
         $hadCustomerGps = $useGeo;
         if ($customerLat === null || $customerLng === null) {
             $city = \ProEnroll\Api\ReferenceData::cityById($cityId);
@@ -674,7 +724,7 @@ final class ProRepository
                 $categoryCode,
                 $customerLat,
                 $customerLng,
-                enforceRadius: false,
+                enforceRadius: $hadCustomerGps,
             );
             if ($item !== null) {
                 $out[] = $item;
@@ -768,8 +818,11 @@ final class ProRepository
             'phone_masked' => self::maskPhone($pro['phone_e164'] ?? ''),
             'city_id' => $cityId,
             'work_radius_km' => (int) $pro['work_radius_km'],
-            'visit_fee_paise' => $this->resolveVisitFeePaise(
-                (int) $pro['id'],
+            // Same rule as resolveVisitFeePaise(), from the rows already loaded
+            // (avoids 2–3 extra queries per pro in search lists).
+            'visit_fee_paise' => $this->visitFeeFromSkills(
+                $pro,
+                $skills,
                 is_string($categoryCode) && $categoryCode !== '' ? $categoryCode : (string) $primary,
             ),
             'is_available' => (bool) $pro['is_available'],
@@ -784,14 +837,45 @@ final class ProRepository
             'home_lat' => $proLat,
             'home_lng' => $proLng,
             'primary_category_code' => $primary,
-            'skills' => array_map(static fn ($s) => [
+            'skills' => array_map(fn ($s) => [
                 'category_code' => $s['category_code'],
                 'experience_years' => (int) $s['experience_years'],
                 'experience_start_year' => (int) ($s['experience_start_year'] ?? \ProEnroll\Api\IstTime::currentYear()),
                 'is_primary' => (bool) $s['is_primary'],
-                'visit_fee_paise' => (int) ($s['visit_fee_paise'] ?? 15000),
+                'visit_fee_paise' => $this->visitFeeFromSkills($pro, $skills, (string) $s['category_code']),
             ], $skills),
         ];
+    }
+
+    private ?PlatformSettingsRepository $feeSettings = null;
+
+    /**
+     * Visit fee for one category: skill fee → category default → profile fee,
+     * clamped to platform limits. Mirrors resolveVisitFeePaise().
+     *
+     * @param array<string, mixed> $pro
+     * @param list<array<string, mixed>> $skills
+     */
+    private function visitFeeFromSkills(array $pro, array $skills, string $categoryCode): int
+    {
+        $this->feeSettings ??= new PlatformSettingsRepository();
+        $settings = $this->feeSettings;
+        $fallback = $settings->clampVisitFeePaise((int) ($pro['visit_fee_paise'] ?? 15000));
+        if ($categoryCode === '') {
+            return $fallback;
+        }
+        foreach ($skills as $s) {
+            if ((string) ($s['category_code'] ?? '') !== $categoryCode) {
+                continue;
+            }
+            if (isset($s['visit_fee_paise']) && (int) $s['visit_fee_paise'] > 0) {
+                return $settings->clampVisitFeePaise((int) $s['visit_fee_paise']);
+            }
+            break;
+        }
+        return $settings->clampVisitFeePaise(
+            $this->categoryDefaultFeePaise($categoryCode) ?? $fallback,
+        );
     }
 
     public static function haversineKm(float $lat1, float $lon1, float $lat2, float $lon2): float
@@ -825,13 +909,18 @@ final class ProRepository
             return null;
         }
 
-        return $this->buildCustomerProPayload(
+        $payload = $this->buildCustomerProPayload(
             $pro,
             $categoryCode,
             $customerLat,
             $customerLng,
             enforceRadius: false,
         );
+        if ($payload !== null) {
+            $payload['services'] = (new ServicePriceRepository())->offeredByProfessional($id);
+        }
+
+        return $payload;
     }
 
     public static function maskPhone(string $phone): string

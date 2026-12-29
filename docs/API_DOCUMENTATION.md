@@ -221,6 +221,8 @@ Each endpoint returns screen payload for the matching Flutter screen.
 | PUT | `/v1/screens/onboard-location` | 🔒 | Save work area |
 | GET | `/v1/screens/onboard-fee` | — | Visit fee form |
 | PUT | `/v1/screens/onboard-fee` | 🔒 | Save visit fee (paise) |
+| GET | `/v1/screens/service-prices` | 🔒 | Services in the pro's categories + own prices |
+| PUT | `/v1/screens/service-prices` | 🔒 | Replace prices: `{"services":[{"service_id":1,"price_paise":50000}]}` |
 
 **PUT onboard-category body:**
 
