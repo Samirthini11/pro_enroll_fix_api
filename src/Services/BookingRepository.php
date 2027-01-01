@@ -1757,7 +1757,7 @@ final class BookingRepository
         }
 
         $settings = new PlatformSettingsRepository();
-        $freeLimit = $settings->freeBookingLimit();
+        $freeLimit = $this->freeLimitFor($professionalId);
         $percent = $settings->visitCommissionPercent();
         $visitFee = (int) ($row['visit_fee_paise'] ?? 0);
         $completed = $this->completedJobsCount($professionalId);
@@ -2035,7 +2035,7 @@ final class BookingRepository
         }
 
         $settings = new PlatformSettingsRepository();
-        $freeLimit = $settings->freeBookingLimit();
+        $freeLimit = $this->freeLimitFor($professionalId);
         $percent = $settings->visitCommissionPercent();
         $visitFee = (int) ($row['visit_fee_paise'] ?? 0);
         $final = isset($row['final_amount_paise']) && $row['final_amount_paise'] !== null
@@ -2101,7 +2101,7 @@ final class BookingRepository
             }
         }
 
-        // Refer & Earn: referred pro's first completed job → referrer +1 free job.
+        // Refer & Earn: referred pro's first completed job → referrer's wallet reward.
         try {
             $referrals->onReferredProJobSettled($professionalId);
         } catch (\Throwable) {
@@ -2165,18 +2165,29 @@ final class BookingRepository
             }
         }
 
-        $settings = new PlatformSettingsRepository();
-        $limit = $settings->freeBookingLimit();
+        $limit = $this->freeLimitFor($professionalId);
         $completed = $this->completedJobsCount($professionalId);
 
         return min($completed, $limit);
     }
 
+    /**
+     * Free jobs for this pro. A pro who got joining credit has none: the
+     * platform fee comes out of that credit from the first job.
+     */
+    private function freeLimitFor(int $professionalId): int
+    {
+        if ((new WalletLedgerRepository())->joiningCreditPaise($professionalId) > 0) {
+            return 0;
+        }
+
+        return (new PlatformSettingsRepository())->freeBookingLimit();
+    }
+
     /** Standard free tier remaining + referral bonus free bookings. */
     public function freeBookingsRemaining(int $professionalId): int
     {
-        $settings = new PlatformSettingsRepository();
-        $limit = $settings->freeBookingLimit();
+        $limit = $this->freeLimitFor($professionalId);
         $used = $this->freeBookingsUsed($professionalId);
         $base = max(0, $limit - $used);
         $bonus = (new ReferralService())->bonusFreeBookings($professionalId);
@@ -2188,7 +2199,7 @@ final class BookingRepository
     public function commissionMetaForProfessional(int $professionalId): array
     {
         $settings = new PlatformSettingsRepository();
-        $limit = $settings->freeBookingLimit();
+        $limit = $this->freeLimitFor($professionalId);
         $used = $this->freeBookingsUsed($professionalId);
         $bonus = (new ReferralService())->bonusFreeBookings($professionalId);
         $remaining = max(0, $limit - $used) + $bonus;
@@ -2203,6 +2214,7 @@ final class BookingRepository
             : $rechargeMin;
 
         return array_merge($settings->publicPayload(), [
+            'free_booking_limit' => $limit,
             'free_bookings_used' => $used,
             'free_bookings_remaining' => $remaining,
             'bonus_free_bookings' => $bonus,
@@ -2227,7 +2239,7 @@ final class BookingRepository
                     $upi,
                 )
                 : sprintf(
-                    'Keep min ₹%d in wallet. Each job deducts %d%% of visit fee. Recharge via company UPI %s. Refer friends from Profile → Refer & Earn for free jobs.',
+                    'Keep min ₹%d in wallet. Each job deducts %d%% of visit fee. Recharge via company UPI %s. Refer friends from Profile → Refer & Earn.',
                     (int) round($min / 100),
                     $settings->visitCommissionPercent(),
                     $upi,

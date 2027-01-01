@@ -9,7 +9,8 @@ use ProEnroll\Api\Database;
 
 /**
  * Refer & Earn: pro shares a code; when the referred pro completes one customer
- * job, the referrer receives +1 bonus free booking (platform-fee waiver).
+ * job, the referrer receives a wallet reward (amount set in the admin app).
+ * Bonus free bookings earned under the old reward can still be used.
  */
 final class ReferralService
 {
@@ -159,22 +160,10 @@ final class ReferralService
         return $stmt->rowCount() > 0;
     }
 
-    public function grantBonusFreeBooking(int $professionalId, int $count = 1): void
-    {
-        if (!$this->ensureSchema() || $count < 1) {
-            return;
-        }
-        $this->db->prepare(
-            'UPDATE professionals
-             SET bonus_free_bookings = bonus_free_bookings + ?, updated_at = NOW()
-             WHERE id = ?'
-        )->execute([$count, $professionalId]);
-    }
-
     /**
      * Link a new (or not-yet-referred) pro to a referrer via share code.
      *
-     * @return array{ok: bool, message: string}
+     * @return array{ok: bool, message: string, credited_paise?: int}
      */
     public function applyReferralCode(int $referredProfessionalId, string $rawCode): array
     {
@@ -256,17 +245,32 @@ final class ReferralService
             return ['ok' => false, 'message' => 'Could not apply referral code'];
         }
 
-        return ['ok' => true, 'message' => 'Referral applied. Complete 1 customer job to reward your friend.'];
+        $credited = 0;
+        try {
+            $credited = (new WalletRewardService())->creditReferralJoin($referredProfessionalId);
+        } catch (\Throwable $e) {
+            error_log('Referral joining credit failed for pro ' . $referredProfessionalId . ': ' . $e->getMessage());
+        }
+
+        return [
+            'ok' => true,
+            'message' => $credited > 0
+                ? sprintf('Referral applied. %s added to your wallet.', self::rupees($credited))
+                : 'Referral applied.',
+            'credited_paise' => $credited,
+        ];
     }
 
     /**
-     * After a referred pro's first completed job settles, credit referrer +1 free job.
+     * After a referred pro's first completed job settles, credit the referrer's
+     * wallet. While the reward is switched off nothing is paid or marked paid.
      */
     public function onReferredProJobSettled(int $referredProfessionalId): void
     {
         if (!$this->ensureSchema()) {
             return;
         }
+        $rewards = new WalletRewardService();
 
         $stmt = $this->db->prepare(
             'SELECT id, referrer_professional_id, status
@@ -292,37 +296,41 @@ final class ReferralService
             }
             $referrerId = (int) $p['referred_by_professional_id'];
             $code = $this->ensureReferralCode($referrerId);
+            if (!$rewards->creditReferrer($referrerId, $referredProfessionalId)) {
+                return;
+            }
             try {
                 $this->db->prepare(
                     'INSERT INTO pro_referrals
                        (referrer_professional_id, referred_professional_id, referral_code, status, rewarded_at, created_at, updated_at)
                      VALUES (?, ?, ?, \'rewarded\', NOW(), NOW(), NOW())'
                 )->execute([$referrerId, $referredProfessionalId, $code !== '' ? $code : 'LEGACY']);
-                $this->grantBonusFreeBooking($referrerId, 1);
             } catch (\Throwable) {
                 // Already rewarded or race.
             }
             return;
         }
 
-            $completed = (new BookingRepository())->completedJobsCount($referredProfessionalId);
+        $completed = (new BookingRepository())->completedJobsCount($referredProfessionalId);
         // Reward only on the referred pro's first completed customer job.
         if ($completed !== 1) {
             return;
         }
 
-        $referrerId = (int) $row['referrer_professional_id'];
-        $upd = $this->db->prepare(
+        // Pay first: the ledger key stops a second payment if this runs again.
+        if (!$rewards->creditReferrer((int) $row['referrer_professional_id'], $referredProfessionalId)) {
+            return;
+        }
+        $this->db->prepare(
             'UPDATE pro_referrals
              SET status = \'rewarded\', rewarded_at = NOW(), updated_at = NOW()
              WHERE id = ? AND status = \'pending\''
-        );
-        $upd->execute([(int) $row['id']]);
-        if ($upd->rowCount() === 0) {
-            return;
-        }
+        )->execute([(int) $row['id']]);
+    }
 
-        $this->grantBonusFreeBooking($referrerId, 1);
+    private static function rupees(int $paise): string
+    {
+        return '₹' . ($paise % 100 === 0 ? (string) intdiv($paise, 100) : number_format($paise / 100, 2));
     }
 
     /** @return array<string, mixed> */
@@ -361,9 +369,29 @@ final class ReferralService
             $referredBy = null;
         }
 
+        $settings = new PlatformSettingsRepository();
+        $joinCredit = $settings->referralJoiningCreditPaise();
+        $reward = $settings->referrerRewardPaise();
+
         $shareText = $code === ''
-            ? 'Join Pro-Enroll — get verified, get local jobs, get paid daily.'
-            : "Join Pro-Enroll with my code {$code}. Install the Pro app, enroll, and complete 1 customer job — I earn 1 free job credit, and you start earning nearby!";
+            ? 'Join BookMyPro — get verified, get local jobs, get paid daily.'
+            : "Join BookMyPro as a professional with my code {$code}"
+                . ($joinCredit > 0 ? ' and get ' . self::rupees($joinCredit) . ' in your wallet' : '')
+                . '. Get verified and start earning nearby!';
+
+        $howItWorks = [
+            'Share your referral code with another professional.',
+            $joinCredit > 0
+                ? sprintf('They join with your code and get %s in their wallet.', self::rupees($joinCredit))
+                : 'They join with your code.',
+        ];
+        if ($reward > 0) {
+            $howItWorks[] = sprintf(
+                'When they complete their first customer job, you get %s in your wallet.',
+                self::rupees($reward),
+            );
+        }
+        $howItWorks[] = 'Wallet credit pays your platform fees. It cannot be withdrawn as cash.';
 
         return [
             'referral_code' => $code,
@@ -373,11 +401,10 @@ final class ReferralService
             'pending_count' => $pending,
             'bonus_free_bookings' => $bonus,
             'has_referrer' => $referredBy !== false && $referredBy !== null && (string) $referredBy !== '',
-            'how_it_works' => [
-                'Share your referral code with another professional.',
-                'They install Pro-Enroll and apply your code.',
-                'When they complete 1 customer job, you get +1 free job (no platform fee).',
-            ],
+            'referrer_reward_paise' => $reward,
+            'referral_joining_credit_paise' => $joinCredit,
+            'reward_earned_paise' => (new WalletLedgerRepository())->referralRewardsPaise($professionalId),
+            'how_it_works' => $howItWorks,
         ];
     }
 }

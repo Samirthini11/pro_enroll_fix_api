@@ -15,6 +15,7 @@ use ProEnroll\Api\Endpoints\Admin\AdminExperienceEditRequestsEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminKycEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminProfessionalsEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminWalletRechargesEndpoint;
+use ProEnroll\Api\Endpoints\Admin\AdminWalletRewardsEndpoint;
 use ProEnroll\Api\Endpoints\Auth\AdminLoginEndpoint;
 use ProEnroll\Api\Endpoints\Auth\FirebaseSessionEndpoint;
 use ProEnroll\Api\Endpoints\Auth\LogoutEndpoint;
@@ -142,6 +143,8 @@ final class Router
         'GET /v1/admin/professionals' => AdminProfessionalsEndpoint::class,
         'GET /v1/admin/customers' => AdminCustomersEndpoint::class,
         'GET /v1/admin/wallet-recharges' => AdminWalletRechargesEndpoint::class,
+        'GET /v1/admin/wallet-rewards' => AdminWalletRewardsEndpoint::class,
+        'PUT /v1/admin/wallet-rewards' => AdminWalletRewardsEndpoint::class,
         'GET /v1/admin/experience-edit-requests' => AdminExperienceEditRequestsEndpoint::class,
         'GET /v1/admin/categories' => AdminCategoriesEndpoint::class,
         'POST /v1/admin/categories' => AdminCategoriesEndpoint::class,

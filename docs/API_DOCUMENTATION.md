@@ -306,6 +306,27 @@ GET {base_url}/v1/customer/pros/search?city=Pondicherry&category=ac
 
 ---
 
+### Wallet rewards (admin)
+
+`GET` / `PUT /v1/admin/wallet-rewards` (admin token). `PUT` accepts any subset:
+
+```json
+{
+  "joining": { "enabled": true, "amount_paise": 10000 },
+  "referral_joining": { "enabled": true, "amount_paise": 10000 },
+  "referrer": { "enabled": true, "amount_paise": 5000 }
+}
+```
+
+- `joining`: new professional without a referral code.
+- `referral_joining`: new professional with a code (send `referral_code` in OTP verify).
+- `referrer`: paid to the referrer after the new professional's first completed job.
+
+A professional with joining credit has no free jobs: the platform fee comes out of the wallet from the first job.
+All three are on by default. Migration `037_wallet_rewards.sql` is optional.
+
+---
+
 ## 8. How to use Postman (live URL)
 
 ### Import files

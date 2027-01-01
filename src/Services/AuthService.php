@@ -122,6 +122,7 @@ final class AuthService
     ): array {
         $app = $appOverride ?? (string) $request->input('app', 'pro_enroll');
         $customers = new CustomerRepository();
+        $joining = [];
 
         if ($app === 'pro_fix_customer') {
             $name = (string) $request->input('full_name', '');
@@ -132,10 +133,11 @@ final class AuthService
             $next = $customers->resolveNextRouteFromProfile($profile);
             $role = 'customer';
         } else {
+            $isNewPro = $this->pros->findByPhone($phone) === null;
             $pro = $this->pros->upsertFromPhone($phone);
             $authUid = (string) ($pro['firebase_uid'] ?? '');
             $account = $this->auth->ensureAccount($phone, $authUid, (int) $pro['id']);
-            $this->applyReferralCodeIfPresent($request, (int) $pro['id']);
+            $joining = $this->applyJoiningRewards($request, (int) $pro['id'], $isNewPro);
             $profile = $this->pros->profilePayload($authUid);
             $next = $this->pros->resolveNextRouteFromProfile($profile);
             if ($app === 'pro_fix') {
@@ -181,7 +183,7 @@ final class AuthService
             'role' => $role,
             'profile' => $profile,
             'next_route' => $next,
-        ];
+        ] + $joining;
     }
 
     /**
@@ -383,17 +385,31 @@ final class AuthService
         return $this->auth->findActiveSession($sessionId) !== null;
     }
 
-    private function applyReferralCodeIfPresent(Request $request, int $professionalId): void
+    /**
+     * Referral code (if sent) and joining credit. Never blocks the sign-in.
+     *
+     * @return array<string, mixed> what the app tells the new pro
+     */
+    private function applyJoiningRewards(Request $request, int $professionalId, bool $isNewPro): array
     {
-        $code = trim((string) $request->input('referral_code', $request->input('refer_code', '')));
-        if ($code === '') {
-            return;
-        }
+        $out = [];
+        $referred = false;
         try {
-            (new ReferralService())->applyReferralCode($professionalId, $code);
-        } catch (\Throwable) {
-            // Non-fatal — signup should still succeed.
+            $code = trim((string) $request->input('referral_code', $request->input('refer_code', '')));
+            if ($code !== '') {
+                $result = (new ReferralService())->applyReferralCode($professionalId, $code);
+                $referred = $result['ok'];
+                $out['referral'] = ['applied' => $result['ok'], 'message' => $result['message']];
+                $out['joining_credit_paise'] = $result['credited_paise'] ?? 0;
+            }
+            if ($isNewPro && !$referred) {
+                $out['joining_credit_paise'] = (new WalletRewardService())->creditDirectJoin($professionalId);
+            }
+        } catch (\Throwable $e) {
+            error_log('Joining rewards failed for pro ' . $professionalId . ': ' . $e->getMessage());
         }
+
+        return $out;
     }
 
     /** @return array{ip: ?string, user_agent: ?string} */

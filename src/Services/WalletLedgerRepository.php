@@ -9,10 +9,13 @@ use ProEnroll\Api\Database;
 use ProEnroll\Api\IstTime;
 
 /**
- * Prepaid wallet ledger: UPI recharges (+) and per-job commission debits (−).
+ * Prepaid wallet ledger: UPI recharges and rewards (+), per-job commission debits (−).
  */
 final class WalletLedgerRepository
 {
+    public const JOINING_CREDIT = 'welcome_bonus';
+    public const REFERRAL_REWARD = 'referral_reward';
+
     private PDO $db;
 
     private static ?bool $tableExists = null;
@@ -135,6 +138,81 @@ final class WalletLedgerRepository
             }
             throw $e;
         }
+    }
+
+    /**
+     * Add a promotional credit once. $key is stored in the unique `utr` column,
+     * so a repeat (or a parallel request) is rejected by the database.
+     *
+     * @return bool true only when this call added the credit
+     */
+    public function creditReward(
+        int $professionalId,
+        string $entryType,
+        int $amountPaise,
+        string $key,
+        string $note,
+    ): bool {
+        if (!$this->tableExists() || $amountPaise <= 0) {
+            return false;
+        }
+        try {
+            $this->db->prepare(
+                'INSERT INTO pro_wallet_ledger
+                    (professional_id, entry_type, amount_paise, balance_after_paise, booking_id, utr, note, created_at)
+                 VALUES (?, ?, ?, ?, NULL, ?, ?, NOW())'
+            )->execute([
+                $professionalId,
+                $entryType,
+                $amountPaise,
+                $this->balancePaise($professionalId) + $amountPaise,
+                $key,
+                $note,
+            ]);
+
+            return true;
+        } catch (\PDOException $e) {
+            if ((string) $e->getCode() === '23000') {
+                return false; // already credited
+            }
+            throw $e;
+        }
+    }
+
+    public function hasKey(string $key): bool
+    {
+        if (!$this->tableExists()) {
+            return false;
+        }
+        $stmt = $this->db->prepare('SELECT 1 FROM pro_wallet_ledger WHERE utr = ? LIMIT 1');
+        $stmt->execute([$key]);
+
+        return (bool) $stmt->fetchColumn();
+    }
+
+    /** Joining credit this pro has received so far (0 = none). */
+    public function joiningCreditPaise(int $professionalId): int
+    {
+        return $this->totalForType($professionalId, self::JOINING_CREDIT);
+    }
+
+    public function referralRewardsPaise(int $professionalId): int
+    {
+        return $this->totalForType($professionalId, self::REFERRAL_REWARD);
+    }
+
+    private function totalForType(int $professionalId, string $entryType): int
+    {
+        if (!$this->tableExists()) {
+            return 0;
+        }
+        $stmt = $this->db->prepare(
+            'SELECT COALESCE(SUM(amount_paise), 0) FROM pro_wallet_ledger
+             WHERE professional_id = ? AND entry_type = ?'
+        );
+        $stmt->execute([$professionalId, $entryType]);
+
+        return (int) $stmt->fetchColumn();
     }
 
     /**
@@ -266,6 +344,8 @@ final class WalletLedgerRepository
                 'recharge' => 'Wallet recharge',
                 'commission_debit' => 'Platform fee deducted',
                 'late_reject_penalty' => 'Late reject penalty',
+                self::JOINING_CREDIT => 'Joining credit',
+                self::REFERRAL_REWARD => 'Referral reward',
                 default => ucwords(str_replace('_', ' ', $type)),
             };
             if (!empty($row['booking_code'])) {
@@ -279,7 +359,10 @@ final class WalletLedgerRepository
                 'balance_after_paise' => (int) ($row['balance_after_paise'] ?? 0),
                 'booking_id' => $row['booking_id'] !== null ? (string) $row['booking_id'] : null,
                 'booking_code' => $row['booking_code'] ?? null,
-                'utr' => $row['utr'] ?? null,
+                // For rewards this column holds an internal key, not a UTR.
+                'utr' => in_array($type, [self::JOINING_CREDIT, self::REFERRAL_REWARD], true)
+                    ? null
+                    : ($row['utr'] ?? null),
                 'note' => $row['note'] ?? null,
                 'label' => $label,
                 'created_at' => !empty($row['created_at'])

@@ -131,6 +131,129 @@ final class PlatformSettingsRepository
         return max(100, min($v, $max));
     }
 
+    /** Wallet rewards: API name => [setting prefix, default paise]. */
+    private const WALLET_REWARDS = [
+        'joining' => ['joining_credit', 10000],
+        'referral_joining' => ['referral_joining_credit', 10000],
+        'referrer' => ['referrer_reward', 5000],
+    ];
+
+    /** Largest reward an admin can set: ₹1,000. */
+    private const WALLET_REWARD_MAX_PAISE = 100000;
+
+    /** Credit for a new pro who joined directly; 0 when switched off. */
+    public function joiningCreditPaise(): int
+    {
+        return $this->activeReward('joining');
+    }
+
+    /** Credit for a new pro who joined with a referral code; 0 when off. */
+    public function referralJoiningCreditPaise(): int
+    {
+        return $this->activeReward('referral_joining');
+    }
+
+    /** Referrer's reward after the new pro's first job; 0 when off. */
+    public function referrerRewardPaise(): int
+    {
+        return $this->activeReward('referrer');
+    }
+
+    private function activeReward(string $name): int
+    {
+        $reward = $this->walletRewards()[$name];
+
+        return $reward['enabled'] ? $reward['amount_paise'] : 0;
+    }
+
+    /** @return array<string, array{enabled: bool, amount_paise: int, min_paise: int, max_paise: int}> */
+    public function walletRewards(): array
+    {
+        $out = [];
+        foreach (self::WALLET_REWARDS as $name => [$prefix, $default]) {
+            $out[$name] = [
+                'enabled' => $this->get($prefix . '_enabled', '1') === '1',
+                'amount_paise' => max(0, (int) $this->get($prefix . '_paise', (string) $default)),
+                'min_paise' => $this->walletRewardMinPaise($name),
+                'max_paise' => self::WALLET_REWARD_MAX_PAISE,
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Joining credit replaces the free jobs, so it must reach the balance
+     * needed to accept a job; otherwise new pros would be blocked at once.
+     */
+    private function walletRewardMinPaise(string $name): int
+    {
+        return $name === 'referrer' ? 100 : max(100, $this->walletMinAcceptPaise());
+    }
+
+    /**
+     * @param array<string, mixed> $changes
+     * @return array<string, array<string, mixed>>
+     */
+    public function updateWalletRewards(array $changes): array
+    {
+        $current = $this->walletRewards();
+        $save = [];
+        foreach (self::WALLET_REWARDS as $name => [$prefix]) {
+            if (!isset($changes[$name])) {
+                continue;
+            }
+            $change = $changes[$name];
+            if (!is_array($change)) {
+                throw new \InvalidArgumentException("Invalid value for {$name}");
+            }
+            $enabled = $change['enabled'] ?? $current[$name]['enabled'];
+            $amount = $change['amount_paise'] ?? $current[$name]['amount_paise'];
+            if (!is_bool($enabled) || !is_int($amount)) {
+                throw new \InvalidArgumentException("Invalid value for {$name}");
+            }
+            $min = $current[$name]['min_paise'];
+            if ($enabled && ($amount < $min || $amount > self::WALLET_REWARD_MAX_PAISE)) {
+                throw new \InvalidArgumentException(sprintf(
+                    'Amount must be between ₹%d and ₹%d',
+                    (int) ceil($min / 100),
+                    intdiv(self::WALLET_REWARD_MAX_PAISE, 100),
+                ));
+            }
+            $save[$prefix . '_enabled'] = $enabled ? '1' : '0';
+            $save[$prefix . '_paise'] = (string) max(0, min(self::WALLET_REWARD_MAX_PAISE, $amount));
+        }
+        if ($save === []) {
+            throw new \InvalidArgumentException('Nothing to update');
+        }
+        $this->saveAll($save);
+
+        return $this->walletRewards();
+    }
+
+    /** @param array<string, string> $values */
+    private function saveAll(array $values): void
+    {
+        $this->db->beginTransaction();
+        try {
+            $stmt = $this->db->prepare(
+                'INSERT INTO platform_settings (setting_key, setting_value, updated_at)
+                 VALUES (?, ?, NOW())
+                 ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = NOW()'
+            );
+            foreach ($values as $key => $value) {
+                $stmt->execute([$key, $value]);
+            }
+            $this->db->commit();
+        } catch (\Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
+        self::$cache = null;
+    }
+
     /** Clamp a visit fee to platform min/max. */
     public function clampVisitFeePaise(int $paise): int
     {
