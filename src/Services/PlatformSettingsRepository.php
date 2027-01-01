@@ -231,6 +231,117 @@ final class PlatformSettingsRepository
         return $this->walletRewards();
     }
 
+    /** Number settings an admin can edit: key => [min, max]. Amounts are in paise. */
+    private const ADMIN_NUMBERS = [
+        'free_booking_limit' => [0, 100],
+        'visit_commission_percent' => [0, 100],
+        'visit_fee_min_paise' => [1000, 1000000],
+        'visit_fee_max_paise' => [1000, 1000000],
+        'wallet_min_accept_paise' => [0, 1000000],
+        'wallet_recharge_min_paise' => [100, 1000000],
+        'awaiting_payment_auto_complete_hours' => [0, 720],
+    ];
+
+    /** @return array{settings: array<string, mixed>, limits: array<string, array{min: int, max: int}>} */
+    public function adminSettings(): array
+    {
+        $limits = [];
+        foreach (self::ADMIN_NUMBERS as $key => [$min, $max]) {
+            $limits[$key] = ['min' => $min, 'max' => $max];
+        }
+        $keys = array_merge(
+            array_keys(self::ADMIN_NUMBERS),
+            ['late_reject_penalty_enabled', 'company_upi_id', 'company_upi_name'],
+        );
+
+        return [
+            'settings' => array_intersect_key($this->publicPayload(), array_flip($keys)),
+            'limits' => $limits,
+        ];
+    }
+
+    /**
+     * Saves any subset; the result is checked together with the current values.
+     *
+     * @param array<string, mixed> $changes
+     * @return array<string, mixed>
+     */
+    public function updateAdminSettings(array $changes): array
+    {
+        $current = $this->adminSettings()['settings'];
+        $changes = array_intersect_key($changes, $current);
+        if ($changes === []) {
+            throw new \InvalidArgumentException('Nothing to update');
+        }
+
+        foreach (self::ADMIN_NUMBERS as $key => [$min, $max]) {
+            if (array_key_exists($key, $changes)
+                && (!is_int($changes[$key]) || $changes[$key] < $min || $changes[$key] > $max)) {
+                throw new \InvalidArgumentException("Invalid value for {$key}");
+            }
+        }
+        if (array_key_exists('late_reject_penalty_enabled', $changes)
+            && !is_bool($changes['late_reject_penalty_enabled'])) {
+            throw new \InvalidArgumentException('Invalid value for late_reject_penalty_enabled');
+        }
+        foreach (['company_upi_id', 'company_upi_name'] as $key) {
+            if (array_key_exists($key, $changes)) {
+                $changes[$key] = is_string($changes[$key]) ? trim($changes[$key]) : '';
+            }
+        }
+        if (isset($changes['company_upi_id'])
+            && !preg_match('/^[A-Za-z0-9._-]{2,100}@[A-Za-z][A-Za-z0-9]{1,63}$/D', $changes['company_upi_id'])) {
+            throw new \InvalidArgumentException('Enter a valid UPI ID, for example name@bank');
+        }
+        if (isset($changes['company_upi_name'])
+            && !preg_match('/^[^\p{C}]{2,50}$/Du', $changes['company_upi_name'])) {
+            throw new \InvalidArgumentException('UPI name must be 2 to 50 characters');
+        }
+
+        $this->checkTogether($changes + $current, $changes);
+
+        $this->saveAll(array_map(
+            static fn (mixed $v): string => is_bool($v) ? ($v ? '1' : '0') : (string) $v,
+            $changes,
+        ));
+
+        return $this->adminSettings();
+    }
+
+    /**
+     * @param array<string, mixed> $all values after the change
+     * @param array<string, mixed> $changes
+     */
+    private function checkTogether(array $all, array $changes): void
+    {
+        if ($all['visit_fee_min_paise'] >= $all['visit_fee_max_paise']) {
+            throw new \InvalidArgumentException('Lowest visit fee must be less than the highest visit fee');
+        }
+
+        $walletMin = $all['wallet_min_accept_paise'];
+        // Same floor as walletRechargeMinPaise(), so what is saved is what applies.
+        $rechargeFloor = $walletMin > 0 ? $walletMin : 5000;
+        if ($all['wallet_recharge_min_paise'] < $rechargeFloor) {
+            throw new \InvalidArgumentException(
+                sprintf('Smallest recharge must be at least ₹%d', (int) ceil($rechargeFloor / 100))
+            );
+        }
+
+        if (!isset($changes['wallet_min_accept_paise'])) {
+            return;
+        }
+        // Joining credit replaces free jobs: below the minimum, new pros could not accept any job.
+        foreach (['joining', 'referral_joining'] as $name) {
+            $reward = $this->walletRewards()[$name];
+            if ($reward['enabled'] && $reward['amount_paise'] < $walletMin) {
+                throw new \InvalidArgumentException(sprintf(
+                    'Wallet minimum cannot be more than the joining credit (₹%d). Raise it in Wallet rewards first.',
+                    intdiv($reward['amount_paise'], 100),
+                ));
+            }
+        }
+    }
+
     /** @param array<string, string> $values */
     private function saveAll(array $values): void
     {

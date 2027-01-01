@@ -306,6 +306,11 @@ GET {base_url}/v1/customer/pros/search?city=Pondicherry&category=ac
 
 ---
 
+### Platform settings (admin)
+
+`GET` / `PUT /v1/admin/platform-settings` (admin token). `PUT` accepts any subset of `settings`; amounts are in paise.
+Returns `settings` and the allowed `limits`. Stored in `platform_settings`; no migration is needed.
+
 ### Wallet rewards (admin)
 
 `GET` / `PUT /v1/admin/wallet-rewards` (admin token). `PUT` accepts any subset:

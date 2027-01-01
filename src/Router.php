@@ -13,6 +13,7 @@ use ProEnroll\Api\Endpoints\Admin\AdminDashboardEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminDocumentsEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminExperienceEditRequestsEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminKycEndpoint;
+use ProEnroll\Api\Endpoints\Admin\AdminPlatformSettingsEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminProfessionalsEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminWalletRechargesEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminWalletRewardsEndpoint;
@@ -143,6 +144,8 @@ final class Router
         'GET /v1/admin/professionals' => AdminProfessionalsEndpoint::class,
         'GET /v1/admin/customers' => AdminCustomersEndpoint::class,
         'GET /v1/admin/wallet-recharges' => AdminWalletRechargesEndpoint::class,
+        'GET /v1/admin/platform-settings' => AdminPlatformSettingsEndpoint::class,
+        'PUT /v1/admin/platform-settings' => AdminPlatformSettingsEndpoint::class,
         'GET /v1/admin/wallet-rewards' => AdminWalletRewardsEndpoint::class,
         'PUT /v1/admin/wallet-rewards' => AdminWalletRewardsEndpoint::class,
         'GET /v1/admin/experience-edit-requests' => AdminExperienceEditRequestsEndpoint::class,

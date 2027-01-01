@@ -7,6 +7,7 @@ namespace ProEnroll\Api\Endpoints\Reference;
 use ProEnroll\Api\Http\Request;
 use ProEnroll\Api\Http\Response;
 use ProEnroll\Api\Services\CategoryRepository;
+use ProEnroll\Api\Services\PlatformSettingsRepository;
 
 /**
  * Public reference data — work categories for Pro + Customer apps.
@@ -22,6 +23,11 @@ final class CategoriesEndpoint
         }
 
         $repo = new CategoryRepository();
-        Response::ok(['categories' => $repo->listActive()]);
+        $settings = new PlatformSettingsRepository();
+        Response::ok([
+            'categories' => $repo->listActive(),
+            'visit_fee_min_paise' => $settings->visitFeeMinPaise(),
+            'visit_fee_max_paise' => $settings->visitFeeMaxPaise(),
+        ]);
     }
 }
