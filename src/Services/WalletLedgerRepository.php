@@ -190,6 +190,18 @@ final class WalletLedgerRepository
         return (bool) $stmt->fetchColumn();
     }
 
+    /** Amount of the one entry with this key; 0 when there is none. */
+    public function amountForKey(string $key): int
+    {
+        if (!$this->tableExists()) {
+            return 0;
+        }
+        $stmt = $this->db->prepare('SELECT amount_paise FROM pro_wallet_ledger WHERE utr = ? LIMIT 1');
+        $stmt->execute([$key]);
+
+        return (int) $stmt->fetchColumn();
+    }
+
     /** Joining credit this pro has received so far (0 = none). */
     public function joiningCreditPaise(int $professionalId): int
     {

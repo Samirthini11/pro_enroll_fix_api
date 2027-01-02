@@ -6,6 +6,7 @@ namespace ProEnroll\Api\Services;
 
 use PDO;
 use ProEnroll\Api\Database;
+use ProEnroll\Api\IstTime;
 
 /**
  * Refer & Earn: pro shares a code; when the referred pro completes one customer
@@ -333,6 +334,96 @@ final class ReferralService
         return '₹' . ($paise % 100 === 0 ? (string) intdiv($paise, 100) : number_format($paise / 100, 2));
     }
 
+    /**
+     * How this pro joined, who invited them and the credit they got.
+     *
+     * @return array{type: string, referrer_name: ?string, credit_paise: int, joined_at: ?string}|null
+     */
+    private function joiningDetails(int $professionalId): ?array
+    {
+        try {
+            $stmt = $this->db->prepare(
+                'SELECT p.created_at, p.referred_by_professional_id, r.full_name AS referrer_name
+                 FROM professionals p
+                 LEFT JOIN professionals r ON r.id = p.referred_by_professional_id
+                 WHERE p.id = ? LIMIT 1'
+            );
+            $stmt->execute([$professionalId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        } catch (\Throwable) {
+            return null;
+        }
+        if ($row === false) {
+            return null;
+        }
+        $referred = !empty($row['referred_by_professional_id']);
+
+        return [
+            'type' => $referred ? 'referral' : 'direct',
+            'referrer_name' => $referred ? self::shortName($row['referrer_name'] ?? null) : null,
+            'credit_paise' => (new WalletLedgerRepository())->joiningCreditPaise($professionalId),
+            'joined_at' => !empty($row['created_at']) ? IstTime::format((string) $row['created_at']) : null,
+        ];
+    }
+
+    /**
+     * Pros who joined with this pro's code, newest first.
+     * status: waiting (first job not done) | rewarded | no_reward (job done while the reward was off)
+     *
+     * @return list<array{name: ?string, status: string, reward_paise: int, joined_at: ?string, rewarded_at: ?string}>
+     */
+    private function friends(int $professionalId): array
+    {
+        if (!$this->ensureSchema()) {
+            return [];
+        }
+        try {
+            $stmt = $this->db->prepare(
+                "SELECT f.referred_professional_id, f.status, f.created_at, f.rewarded_at, p.full_name,
+                        EXISTS (SELECT 1 FROM service_bookings b
+                                WHERE b.professional_id = f.referred_professional_id
+                                  AND b.status = 'completed') AS job_done
+                 FROM pro_referrals f
+                 LEFT JOIN professionals p ON p.id = f.referred_professional_id
+                 WHERE f.referrer_professional_id = ?
+                 ORDER BY f.created_at DESC, f.id DESC
+                 LIMIT 50"
+            );
+            $stmt->execute([$professionalId]);
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        } catch (\Throwable) {
+            return [];
+        }
+        $ledger = new WalletLedgerRepository();
+
+        return array_map(static function (array $row) use ($ledger): array {
+            $rewarded = $row['status'] === 'rewarded';
+
+            return [
+                'name' => self::shortName($row['full_name'] ?? null),
+                'status' => $rewarded ? 'rewarded' : ((int) $row['job_done'] === 1 ? 'no_reward' : 'waiting'),
+                'reward_paise' => $rewarded
+                    ? $ledger->amountForKey('REFERRAL-' . $row['referred_professional_id'])
+                    : 0,
+                'joined_at' => IstTime::format((string) $row['created_at']),
+                'rewarded_at' => !empty($row['rewarded_at']) ? IstTime::format((string) $row['rewarded_at']) : null,
+            ];
+        }, $rows);
+    }
+
+    /** "Ravi Kumar" → "Ravi K."; null when the pro has not entered a name yet. */
+    private static function shortName(?string $name): ?string
+    {
+        $parts = preg_split('/\s+/u', trim((string) $name), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        if ($parts === []) {
+            return null;
+        }
+
+        return count($parts) === 1
+            ? $parts[0]
+            : $parts[0] . ' ' . mb_substr($parts[count($parts) - 1], 0, 1) . '.';
+    }
+
     /** @return array<string, mixed> */
     public function payloadForProfessional(int $professionalId): array
     {
@@ -405,6 +496,8 @@ final class ReferralService
             'referral_joining_credit_paise' => $joinCredit,
             'reward_earned_paise' => (new WalletLedgerRepository())->referralRewardsPaise($professionalId),
             'how_it_works' => $howItWorks,
+            'joining' => $this->joiningDetails($professionalId),
+            'friends' => $this->friends($professionalId),
         ];
     }
 }

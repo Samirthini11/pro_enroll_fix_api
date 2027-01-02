@@ -329,6 +329,8 @@ Returns `settings` and the allowed `limits`. Stored in `platform_settings`; no m
 - `referral_joining`: new professional with a code (send `referral_code` in OTP verify).
 - `referrer`: paid to the referrer after the new professional's first completed job.
 
+`GET /v1/screens/home-refer` also returns `refer.joining` (`type` direct/referral, `referrer_name`, `credit_paise`, `joined_at`) and `refer.friends[]` (`name`, `status` waiting/rewarded/no_reward, `reward_paise`, `joined_at`, `rewarded_at`).
+
 A professional with joining credit has no free jobs: the platform fee comes out of the wallet from the first job.
 All three are on by default. Migration `037_wallet_rewards.sql` is optional.
 

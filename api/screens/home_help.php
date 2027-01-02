@@ -8,6 +8,7 @@ use ProEnroll\Api\Endpoints\ScreenHandler;
 use ProEnroll\Api\Http\Request;
 use ProEnroll\Api\Http\Response;
 use ProEnroll\Api\Services\ExperienceEditRequestRepository;
+use ProEnroll\Api\Services\PlatformSettingsRepository;
 
 /**
  * Flutter: HelpTab
@@ -73,6 +74,29 @@ final class HomeHelpScreen extends ScreenHandler
         ]);
     }
 
+    /** Same rules and amounts as the Refer & Earn page (set in the admin app). */
+    private function referAnswer(): string
+    {
+        $settings = new PlatformSettingsRepository();
+        $join = $settings->referralJoiningCreditPaise();
+        $reward = $settings->referrerRewardPaise();
+        $rupees = static fn (int $paise): string => '₹'
+            . ($paise % 100 === 0 ? (string) intdiv($paise, 100) : number_format($paise / 100, 2));
+
+        $text = 'Share your referral code from Profile → Refer & Earn with another professional.';
+        if ($join > 0) {
+            $text .= ' They get ' . $rupees($join) . ' in their wallet when they join with your code.';
+        }
+        if ($reward > 0) {
+            $text .= ' When they complete their first customer job, you get ' . $rupees($reward) . ' in your wallet.';
+        }
+        if ($join > 0 || $reward > 0) {
+            $text .= ' Wallet credit pays your platform fees. It cannot be withdrawn as cash.';
+        }
+
+        return $text;
+    }
+
     /** @return list<array{q: string, a: string}> */
     private function faq(): array
     {
@@ -88,7 +112,7 @@ final class HomeHelpScreen extends ScreenHandler
             ],
             [
                 'q' => 'What is Refer & Earn?',
-                'a' => 'Share your referral code from Profile → Refer & Earn. When a new pro installs, applies your code, and completes 1 customer job, you get +1 free job (no platform fee on that job).',
+                'a' => $this->referAnswer(),
             ],
             [
                 'q' => 'When do I get paid?',
