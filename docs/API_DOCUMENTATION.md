@@ -313,6 +313,15 @@ GET {base_url}/v1/customer/pros/search?city=Pondicherry&category=ac
 `GET` / `PUT /v1/admin/platform-settings` (admin token). `PUT` accepts any subset of `settings`; amounts are in paise.
 Returns `settings` and the allowed `limits`. Stored in `platform_settings`; no migration is needed.
 
+### Referrals (admin)
+
+- `GET /v1/admin/referrals?page=1&limit=20`: platform `summary` and `items[]`, one per referring professional (most joins first).
+- `GET /v1/admin/professionals/{id}/referrals?page=1&limit=20`: `referral_code`, `referred_by`, `summary` and `items[]`, the professionals who joined with that code.
+
+`summary` has `joined_count`, `rewarded_count`, `waiting_count`, `no_reward_count` and `reward_paise`. Joins are sign-ups with a code; app installs are not tracked. Only professionals have referral codes.
+
+Professional and customer details include `completed_amount_paise`. Their `/bookings` items include `amount_paise` (final bill, else visit fee), `commission_paise`, `is_paid`, `payment_method`, `problem_description`, `address_text` and `cancel_reason`.
+
 ### Wallet rewards (admin)
 
 `GET` / `PUT /v1/admin/wallet-rewards` (admin token). `PUT` accepts any subset:

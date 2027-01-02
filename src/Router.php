@@ -16,6 +16,7 @@ use ProEnroll\Api\Endpoints\Admin\AdminKycEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminPlatformSettingsEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminProfessionalsEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminWalletRechargesEndpoint;
+use ProEnroll\Api\Endpoints\Admin\AdminReferralsEndpoint;
 use ProEnroll\Api\Endpoints\Admin\AdminWalletRewardsEndpoint;
 use ProEnroll\Api\Endpoints\Auth\AdminLoginEndpoint;
 use ProEnroll\Api\Endpoints\Auth\FirebaseSessionEndpoint;
@@ -146,6 +147,7 @@ final class Router
         'GET /v1/admin/wallet-recharges' => AdminWalletRechargesEndpoint::class,
         'GET /v1/admin/platform-settings' => AdminPlatformSettingsEndpoint::class,
         'PUT /v1/admin/platform-settings' => AdminPlatformSettingsEndpoint::class,
+        'GET /v1/admin/referrals' => AdminReferralsEndpoint::class,
         'GET /v1/admin/wallet-rewards' => AdminWalletRewardsEndpoint::class,
         'PUT /v1/admin/wallet-rewards' => AdminWalletRewardsEndpoint::class,
         'GET /v1/admin/experience-edit-requests' => AdminExperienceEditRequestsEndpoint::class,
@@ -274,6 +276,11 @@ final class Router
 
         if (preg_match('#^GET /v1/admin/professionals/(\d+)/bookings$#', $key, $m)) {
             (new AdminProfessionalsEndpoint())->handle($request, (int) $m[1], 'bookings');
+            return;
+        }
+
+        if (preg_match('#^GET /v1/admin/professionals/(\d+)/referrals$#', $key, $m)) {
+            (new AdminReferralsEndpoint())->handle($request, (int) $m[1]);
             return;
         }
 

@@ -248,6 +248,7 @@ final class AdminRepository
             'is_available' => (bool) ($pro['is_available'] ?? false),
             'registered_at' => (string) ($pro['created_at'] ?? ''),
             'primary_category' => $primary,
+            'completed_amount_paise' => $stats['completed_amount_paise'],
             'booking_count' => $stats['booking_count'],
             'work_complete_count' => $stats['work_complete_count'],
         ];
@@ -265,6 +266,7 @@ final class AdminRepository
             'phone_e164' => (string) ($row['phone_e164'] ?? ''),
             'city' => $this->cityNameForId($row['city_id'] !== null ? (int) $row['city_id'] : null),
             'registered_at' => (string) ($row['created_at'] ?? ''),
+            'completed_amount_paise' => $stats['completed_amount_paise'],
             'booking_count' => $stats['booking_count'],
             'work_complete_count' => $stats['work_complete_count'],
         ];
@@ -768,17 +770,18 @@ final class AdminRepository
         return $this->hasBookings;
     }
 
-    /** @return array{booking_count: int, work_complete_count: int} */
-    private function bookingStatsForProfessional(int $proId): array
+    /** @return array{booking_count: int, work_complete_count: int, completed_amount_paise: int} */
+    public function bookingStatsForProfessional(int $proId): array
     {
         if (!$this->hasBookingsTable()) {
-            return ['booking_count' => 0, 'work_complete_count' => 0];
+            return ['booking_count' => 0, 'work_complete_count' => 0, 'completed_amount_paise' => 0];
         }
 
         $stmt = $this->db->prepare(
             'SELECT
                 COUNT(*) AS booking_count,
-                SUM(CASE WHEN status = \'completed\' THEN 1 ELSE 0 END) AS work_complete_count
+                SUM(CASE WHEN status = \'completed\' THEN 1 ELSE 0 END) AS work_complete_count,
+                SUM(CASE WHEN status = \'completed\' THEN ' . $this->jobAmountSql() . ' ELSE 0 END) AS completed_amount_paise
              FROM service_bookings
              WHERE professional_id = ?'
         );
@@ -788,20 +791,22 @@ final class AdminRepository
         return [
             'booking_count' => (int) ($row['booking_count'] ?? 0),
             'work_complete_count' => (int) ($row['work_complete_count'] ?? 0),
+            'completed_amount_paise' => (int) ($row['completed_amount_paise'] ?? 0),
         ];
     }
 
-    /** @return array{booking_count: int, work_complete_count: int} */
+    /** @return array{booking_count: int, work_complete_count: int, completed_amount_paise: int} */
     private function bookingStatsForCustomer(int $customerId): array
     {
         if (!$this->hasBookingsTable()) {
-            return ['booking_count' => 0, 'work_complete_count' => 0];
+            return ['booking_count' => 0, 'work_complete_count' => 0, 'completed_amount_paise' => 0];
         }
 
         $stmt = $this->db->prepare(
             'SELECT
                 COUNT(*) AS booking_count,
-                SUM(CASE WHEN status = \'completed\' THEN 1 ELSE 0 END) AS work_complete_count
+                SUM(CASE WHEN status = \'completed\' THEN 1 ELSE 0 END) AS work_complete_count,
+                SUM(CASE WHEN status = \'completed\' THEN ' . $this->jobAmountSql() . ' ELSE 0 END) AS completed_amount_paise
              FROM service_bookings
              WHERE customer_id = ?'
         );
@@ -811,6 +816,7 @@ final class AdminRepository
         return [
             'booking_count' => (int) ($row['booking_count'] ?? 0),
             'work_complete_count' => (int) ($row['work_complete_count'] ?? 0),
+            'completed_amount_paise' => (int) ($row['completed_amount_paise'] ?? 0),
         ];
     }
 
@@ -913,7 +919,24 @@ final class AdminRepository
             'scheduled_at' => (string) ($row['scheduled_at'] ?? ''),
             'completed_at' => $row['completed_at'] ? (string) $row['completed_at'] : null,
             'visit_fee_paise' => (int) ($row['visit_fee_paise'] ?? 0),
+            'created_at' => (string) ($row['created_at'] ?? ''),
+            // Same rule as jobAmountSql().
+            'amount_paise' => (int) ($row['final_amount_paise'] ?? 0) ?: (int) ($row['visit_fee_paise'] ?? 0),
+            'commission_paise' => (int) ($row['commission_paise'] ?? 0),
+            'is_paid' => !empty($row['visit_fee_paid']),
+            'payment_method' => $row['visit_fee_payment_method'] ?? null,
+            'problem_description' => (string) ($row['problem_description'] ?? ''),
+            'address_text' => (string) ($row['address_text'] ?? ''),
+            'cancel_reason' => $row['cancel_reason'] ?? null,
         ];
+    }
+
+    /** SQL: what the customer pays for a job (the final bill, else the visit fee). */
+    private function jobAmountSql(): string
+    {
+        return $this->hasColumn('service_bookings', 'final_amount_paise')
+            ? 'COALESCE(NULLIF(final_amount_paise, 0), visit_fee_paise)'
+            : 'visit_fee_paise';
     }
 
     private function categoryNameForCode(string $code): string

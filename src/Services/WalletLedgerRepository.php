@@ -213,6 +213,20 @@ final class WalletLedgerRepository
         return $this->totalForType($professionalId, self::REFERRAL_REWARD);
     }
 
+    /** Referral rewards paid to all professionals. */
+    public function allReferralRewardsPaise(): int
+    {
+        if (!$this->tableExists()) {
+            return 0;
+        }
+        $stmt = $this->db->prepare(
+            'SELECT COALESCE(SUM(amount_paise), 0) FROM pro_wallet_ledger WHERE entry_type = ?'
+        );
+        $stmt->execute([self::REFERRAL_REWARD]);
+
+        return (int) $stmt->fetchColumn();
+    }
+
     private function totalForType(int $professionalId, string $entryType): int
     {
         if (!$this->tableExists()) {
