@@ -270,7 +270,7 @@ Each endpoint returns screen payload for the matching Flutter screen.
 | GET | `/v1/screens/home-profile` | 🔒 | Profile tab (read) |
 | PUT | `/v1/screens/home-profile` | 🔒 | Update profile |
 | GET | `/v1/screens/home-help` | — | Help / support content |
-| GET | `/v1/screens/job-offer/{offer_id}` | 🔒 | Job offer detail + timer |
+| GET | `/v1/screens/job-offer/{offer_id}` | 🔒 | Job offer detail + timer; `is_customer_first_booking` is true when the customer has no earlier booking (cancelled ones ignored) |
 | POST | `/v1/screens/job-offer/{offer_id}/accept` | 🔒 | Accept offer |
 | POST | `/v1/screens/job-offer/{offer_id}/reject` | 🔒 | Reject offer |
 | GET | `/v1/screens/job-active` | 🔒 | Active job state |
@@ -292,6 +292,7 @@ Set Postman variable `offer_id` (e.g. `offer_001`) for job-offer routes.
 | GET | `/v1/customer/bookings` | 🔒 | Customer booking list |
 | POST | `/v1/customer/bookings` | 🔒 | Create booking |
 | GET | `/v1/customer/bookings/{id}` | 🔒 | Booking detail |
+| POST | `/v1/customer/bookings/{id}/location` | 🔒 | Move the service pin (`address_lat`, `address_lng`; optional `address_text`, `city_id`). Until the technician arrives; errors `outside_service_area`, `invalid_state` |
 | POST | `/v1/customer/bookings/{id}/complete` | 🔒 | Mark booking complete |
 | POST | `/v1/customer/bookings/{id}/rating` | 🔒 | Submit rating |
 | GET | `/v1/customer/profile` | 🔒 | Customer profile |

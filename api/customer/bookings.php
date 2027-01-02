@@ -127,26 +127,11 @@ final class BookingsEndpoint
             }
 
             // Server-authoritative service area: exact pro pin (or city centre)
-            // vs the confirmed address. The app only gets a rounded centre, so
-            // allow 1 km on top of the pro's radius.
-            $proPinLat = $pro['home_lat'] !== null ? (float) $pro['home_lat'] : null;
-            $proPinLng = $pro['home_lng'] !== null ? (float) $pro['home_lng'] : null;
-            if ($proPinLat === null || $proPinLng === null) {
-                $proCity = \ProEnroll\Api\ReferenceData::cityById((int) $pro['city_id']);
-                $proPinLat = $proCity !== null ? (float) $proCity['latitude'] : null;
-                $proPinLng = $proCity !== null ? (float) $proCity['longitude'] : null;
-            }
-            if ($proPinLat !== null && $proPinLng !== null) {
-                $km = ProRepository::haversineKm($addressLat, $addressLng, $proPinLat, $proPinLng);
-                $radiusKm = max(1, (int) ($pro['work_radius_km'] ?? 5));
-                if ($km > $radiusKm + 1.0) {
-                    Response::fail(
-                        sprintf('This address is outside the professional\'s service area (%.1f km, max %d km).', $km, $radiusKm),
-                        422,
-                        'outside_service_area',
-                    );
-                    return;
-                }
+            // vs the confirmed address.
+            $areaError = ProRepository::serviceAreaError($pro, $addressLat, $addressLng);
+            if ($areaError !== null) {
+                Response::fail($areaError, 422, 'outside_service_area');
+                return;
             }
 
             // The visit must fall inside the pro's working hours (if they set any).

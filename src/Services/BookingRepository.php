@@ -148,6 +148,45 @@ final class BookingRepository
      * if the technician has not meaningfully moved for STUCK_CANCEL_MINUTES.
      * Also blocked after DAILY_CANCEL_LIMIT cancels today.
      */
+    /** Statuses where the customer may still move the service pin. */
+    private const RELOCATABLE_STATUSES = ['confirmed', 'en_route'];
+
+    /** @param array<string, mixed> $row */
+    public static function canCustomerRelocate(array $row): bool
+    {
+        return in_array((string) ($row['status'] ?? ''), self::RELOCATABLE_STATUSES, true);
+    }
+
+    /**
+     * Moves the service pin. False when the technician has already arrived
+     * (or the booking closed) by the time this is saved.
+     */
+    public function relocateForCustomer(
+        int $bookingId,
+        int $customerId,
+        float $lat,
+        float $lng,
+        string $addressText,
+        int $cityId,
+    ): bool {
+        $marks = implode(', ', array_fill(0, count(self::RELOCATABLE_STATUSES), '?'));
+        // updated_at can be the fallback clock for the "technician not moving"
+        // cancel rule, so a new pin must not restart it.
+        $stmt = $this->db->prepare(
+            "UPDATE service_bookings
+             SET address_lat = ?, address_lng = ?, address_text = ?, city_id = ?, updated_at = updated_at
+             WHERE id = ? AND customer_id = ? AND status IN ($marks)"
+        );
+        $stmt->execute([$lat, $lng, $addressText, $cityId, $bookingId, $customerId, ...self::RELOCATABLE_STATUSES]);
+        if ($stmt->rowCount() > 0) {
+            return true;
+        }
+
+        // Nothing changed: fine when the same place was sent again.
+        $row = $this->findByIdForCustomer($bookingId, $customerId);
+        return $row !== null && self::canCustomerRelocate($row);
+    }
+
     public function cancelForCustomer(int $bookingId, int $customerId): bool
     {
         $row = $this->findByIdForCustomer($bookingId, $customerId);
@@ -726,6 +765,7 @@ final class BookingRepository
                 'review_text' => $rating['review_text'],
             ],
             'can_rate' => $row['status'] === 'completed' && $rating === null,
+            'can_change_location' => self::canCustomerRelocate($row),
             'can_cancel' => $this->canCustomerCancel($row),
             'cancel_hint' => $this->customerCancelHint($row),
             'cancel_unlock_at' => $this->customerCancelUnlockAt($row),
@@ -2470,6 +2510,7 @@ final class BookingRepository
             'category_code' => $row['category_code'],
             'problem' => $row['problem_description'],
             'customer_name' => self::customerDisplayName($row),
+            'is_customer_first_booking' => $this->isCustomersFirstBooking($row),
             'customer_area_name' => $row['address_text'],
             // Share service pin so the pro can decide accept/reject before work starts.
             'customer_lat' => $row['address_lat'] !== null ? (float) $row['address_lat'] : null,
@@ -2492,6 +2533,22 @@ final class BookingRepository
             'daily_cancel_limit' => self::DAILY_CANCEL_LIMIT,
             'can_reject' => $this->professionalDailyCancelsRemaining((int) ($row['professional_id'] ?? 0)) > 0,
         ];
+    }
+
+    /**
+     * True when the customer has no earlier booking (cancelled ones don't count).
+     *
+     * @param array<string, mixed> $row
+     */
+    private function isCustomersFirstBooking(array $row): bool
+    {
+        $stmt = $this->db->prepare(
+            "SELECT 1 FROM service_bookings
+             WHERE customer_id = ? AND id < ? AND status <> 'cancelled' LIMIT 1"
+        );
+        $stmt->execute([(int) $row['customer_id'], (int) $row['id']]);
+
+        return $stmt->fetchColumn() === false;
     }
 
     /**

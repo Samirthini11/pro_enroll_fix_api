@@ -170,6 +170,35 @@ final class PushNotificationService
         );
     }
 
+    public function notifyProfessionalBookingRelocated(array $booking): int
+    {
+        $pro = $this->proForBooking($booking);
+        if ($pro === null) {
+            return 0;
+        }
+
+        $tokens = $this->professionalTokens($pro);
+        if ($tokens === []) {
+            return 0;
+        }
+
+        $code = (string) ($booking['booking_code'] ?? '');
+        $accepted = ($booking['status'] ?? '') !== 'confirmed';
+
+        return $this->sendToTokens(
+            $tokens,
+            'Customer changed the location',
+            'New location for booking' . ($code !== '' ? " {$code}" : '') . ': '
+                . (string) ($booking['address_text'] ?? ''),
+            [
+                'type' => 'booking_relocated',
+                'audience' => 'professional',
+                'booking_id' => (string) ($booking['id'] ?? ''),
+                'route' => $accepted ? '/job/active' : '/job/offer',
+            ],
+        );
+    }
+
     public function notifyProfessionalBookingCancelled(array $booking): int
     {
         $pro = $this->proForBooking($booking);

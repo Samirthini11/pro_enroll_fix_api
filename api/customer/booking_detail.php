@@ -7,13 +7,16 @@ namespace ProEnroll\Api\Endpoints\Customer;
 use ProEnroll\Api\Http\Request;
 use ProEnroll\Api\Http\Response;
 use ProEnroll\Api\Middleware\JwtTokenMiddleware;
+use ProEnroll\Api\ReferenceData;
 use ProEnroll\Api\Services\AuthService;
 use ProEnroll\Api\Services\BookingPushNotifier;
 use ProEnroll\Api\Services\BookingRepository;
+use ProEnroll\Api\Services\ProRepository;
 
 /**
  * GET  /v1/customer/bookings/{id}
  * POST /v1/customer/bookings/{id}/cancel
+ * POST /v1/customer/bookings/{id}/location
  * POST /v1/customer/bookings/{id}/complete
  * POST /v1/customer/bookings/{id}/pay-visit-fee
  * POST /v1/customer/bookings/{id}/rating
@@ -65,6 +68,11 @@ final class BookingDetailEndpoint
                 BookingPushNotifier::cancelledForPro($row);
             }
             Response::ok(['booking' => $bookings->bookingPayload($row ?? [])]);
+            return;
+        }
+
+        if (str_ends_with($path, '/location') && $request->method === 'POST') {
+            $this->relocate($request, $bookings, $bookingId, $customerId);
             return;
         }
 
@@ -134,6 +142,75 @@ final class BookingDetailEndpoint
             return;
         }
 
+        Response::ok(['booking' => $bookings->bookingPayload($row)]);
+    }
+
+    /** Customer moves the service pin; allowed until the technician arrives. */
+    private function relocate(
+        Request $request,
+        BookingRepository $bookings,
+        int $bookingId,
+        int $customerId,
+    ): void {
+        $before = $bookings->findByIdForCustomer($bookingId, $customerId);
+        if ($before === null) {
+            Response::fail('Booking not found', 404, 'not_found');
+            return;
+        }
+
+        try {
+            [$lat, $lng] = BookingRepository::parseGeoInput(
+                $request->input('address_lat'),
+                $request->input('address_lng'),
+            );
+        } catch (\InvalidArgumentException $e) {
+            Response::fail($e->getMessage(), 422, 'validation');
+            return;
+        }
+        if ($lat === null || $lng === null) {
+            Response::fail('address_lat and address_lng are required', 422, 'location_required');
+            return;
+        }
+
+        // Optional: the written address and city stay as booked when not sent.
+        $address = trim((string) $request->input('address_text', ''));
+        if ($address === '') {
+            $address = (string) $before['address_text'];
+        }
+        if (mb_strlen($address) > 255) {
+            Response::fail('Address is too long (max 255 characters)', 422, 'validation');
+            return;
+        }
+        $cityId = (int) $request->input('city_id', 0);
+        if ($cityId < 1 || ReferenceData::cityById($cityId) === null) {
+            $cityId = (int) $before['city_id'];
+        }
+
+        $tooLate = 'The location can be changed only until the technician arrives';
+        if (!BookingRepository::canCustomerRelocate($before)) {
+            Response::fail($tooLate, 400, 'invalid_state');
+            return;
+        }
+
+        $pro = (new ProRepository())->findById((int) $before['professional_id']);
+        $areaError = $pro !== null ? ProRepository::serviceAreaError($pro, $lat, $lng) : null;
+        if ($areaError !== null) {
+            Response::fail($areaError, 422, 'outside_service_area');
+            return;
+        }
+
+        if (!$bookings->relocateForCustomer($bookingId, $customerId, $lat, $lng, $address, $cityId)) {
+            Response::fail($tooLate, 400, 'invalid_state');
+            return;
+        }
+
+        $row = $bookings->findByIdForCustomer($bookingId, $customerId) ?? $before;
+        $moved = (string) $row['address_text'] !== (string) $before['address_text']
+            || (float) $row['address_lat'] !== (float) $before['address_lat']
+            || (float) $row['address_lng'] !== (float) $before['address_lng'];
+        if ($moved) {
+            BookingPushNotifier::relocatedForPro($row);
+        }
         Response::ok(['booking' => $bookings->bookingPayload($row)]);
     }
 }

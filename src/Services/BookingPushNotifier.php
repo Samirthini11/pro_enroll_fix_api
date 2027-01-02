@@ -80,6 +80,14 @@ final class BookingPushNotifier
         self::safe(static fn () => (new PushNotificationService())->notifyCustomerBookingConfirmed($booking, $pro));
     }
 
+    public static function relocatedForPro(array $booking): void
+    {
+        self::safe(
+            static fn () => (new PushNotificationService())->notifyProfessionalBookingRelocated($booking),
+            'booking_relocated_pro',
+        );
+    }
+
     public static function cancelledForPro(array $booking): void
     {
         self::safe(

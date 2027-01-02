@@ -894,6 +894,34 @@ final class ProRepository
         return round($r * $c, 1);
     }
 
+    /**
+     * Why this pro cannot serve the point, or null when it is in their area.
+     * The app only knows a rounded centre, so 1 km is allowed on top of the radius.
+     *
+     * @param array<string, mixed> $pro
+     */
+    public static function serviceAreaError(array $pro, float $lat, float $lng): ?string
+    {
+        $pinLat = isset($pro['home_lat']) ? (float) $pro['home_lat'] : null;
+        $pinLng = isset($pro['home_lng']) ? (float) $pro['home_lng'] : null;
+        if ($pinLat === null || $pinLng === null) {
+            $city = \ProEnroll\Api\ReferenceData::cityById((int) $pro['city_id']);
+            if ($city === null) {
+                return null;
+            }
+            $pinLat = (float) $city['latitude'];
+            $pinLng = (float) $city['longitude'];
+        }
+
+        $km = self::haversineKm($lat, $lng, $pinLat, $pinLng);
+        $radiusKm = max(1, (int) ($pro['work_radius_km'] ?? 5));
+        if ($km <= $radiusKm + 1.0) {
+            return null;
+        }
+
+        return sprintf('This address is outside the professional\'s service area (%.1f km, max %d km).', $km, $radiusKm);
+    }
+
     public function findById(int $id): ?array
     {
         $stmt = $this->db->prepare('SELECT * FROM professionals WHERE id = ? LIMIT 1');
