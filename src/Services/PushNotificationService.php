@@ -156,11 +156,14 @@ final class PushNotificationService
 
         $category = strtoupper((string) ($booking['category_code'] ?? 'service'));
         $bookingId = (string) ($booking['id'] ?? '');
+        $when = (new BookingRepository())->isAdvanceVisit($booking)
+            ? ' on ' . self::visitTime($booking)
+            : '';
 
         return $this->sendToTokens(
             $tokens,
             'New job request',
-            "A customer booked you for {$category}. Tap to accept or reject.",
+            "A customer booked you for {$category}{$when}. Tap to accept or reject.",
             [
                 'type' => 'job_offer',
                 'audience' => 'professional',
@@ -194,7 +197,11 @@ final class PushNotificationService
                 'type' => 'booking_relocated',
                 'audience' => 'professional',
                 'booking_id' => (string) ($booking['id'] ?? ''),
-                'route' => $accepted ? '/job/active' : '/job/offer',
+                'route' => match (true) {
+                    $accepted => '/job/active',
+                    BookingRepository::isScheduled($booking) => '/home',
+                    default => '/job/offer',
+                },
             ],
         );
     }
@@ -286,6 +293,12 @@ final class PushNotificationService
         );
     }
 
+    /** "3 Jan, 10:00 AM" (stored times are IST). */
+    private static function visitTime(array $booking): string
+    {
+        return date('j M, g:i A', (int) strtotime((string) ($booking['scheduled_at'] ?? '')));
+    }
+
     public function notifyCustomerBookingAccepted(array $booking, ?array $pro = null): int
     {
         $pro ??= $this->proForBooking($booking);
@@ -305,7 +318,9 @@ final class PushNotificationService
         return $this->sendToTokens(
             $tokens,
             'Booking accepted',
-            "{$proName} accepted your job and is on the way.",
+            BookingRepository::isScheduled($booking)
+                ? "{$proName} accepted your booking for " . self::visitTime($booking) . '.'
+                : "{$proName} accepted your job and is on the way.",
             [
                 'type' => 'booking_accepted',
                 'audience' => 'customer',
@@ -354,9 +369,9 @@ final class PushNotificationService
         return $this->sendToTokens(
             $tokens,
             'Request expired',
-            "{$proName} did not accept your request"
+            $proName . (!empty($booking['accepted_at']) ? ' did not start your visit' : ' did not accept your request')
                 . ($code !== '' ? " ({$code})" : '')
-                . ' within 1 hour. Please book another professional.',
+                . ' in time. Please book another professional.',
             [
                 'type' => 'booking_rejected',
                 'audience' => 'customer',

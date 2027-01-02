@@ -8,6 +8,7 @@ use ProEnroll\Api\Endpoints\ScreenHandler;
 use ProEnroll\Api\Http\Request;
 use ProEnroll\Api\Http\Response;
 use ProEnroll\Api\ReferenceData;
+use ProEnroll\Api\Services\CustomerRepository;
 use ProEnroll\Api\Services\DemandRepository;
 
 /**
@@ -52,6 +53,11 @@ final class ProDemandScreen extends ScreenHandler
             $this->pros->getSkills((int) $pro['id']),
         );
 
+        // The pro's own look-ups as a customer (same phone) are not demand.
+        $phone = (string) ($pro['phone_e164'] ?? '');
+        $own = $phone !== '' ? (new CustomerRepository())->findByPhone($phone) : null;
+
+        $myCustomers = 0;
         $items = [];
         $repo = new DemandRepository();
         if ($lat !== null && $lng !== null) {
@@ -59,7 +65,7 @@ final class ProDemandScreen extends ScreenHandler
             foreach (ReferenceData::categories() as $c) {
                 $names[(string) $c['code']] = (string) $c['name_en'];
             }
-            foreach ($repo->near($lat, $lng, $radius, $myCodes, $days) as $row) {
+            foreach ($repo->near($lat, $lng, $radius, $myCodes, $days, $own !== null ? (int) $own['id'] : null, $myCustomers) as $row) {
                 $row['category_name'] = $names[$row['category_code']] ?? $row['category_code'];
                 $items[] = $row;
             }
@@ -72,6 +78,8 @@ final class ProDemandScreen extends ScreenHandler
             'days' => $days,
             'radius_km' => $radius,
             'my_total' => array_sum(array_map(static fn (array $r): int => $r['searches'] + $r['bookings'], $mine)),
+            // Different people; my_total counts every search and booking.
+            'my_customers' => $myCustomers,
             'items' => $items,
         ]);
     }

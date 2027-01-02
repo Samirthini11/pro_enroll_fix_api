@@ -104,10 +104,20 @@ final class DemandRepository
      * Events without GPS are placed at their city centre.
      *
      * @param list<string> $myCodes the pro's own categories (flagged in the result)
-     * @return list<array{category_code: string, searches: int, bookings: int, unserved: int, mine: bool}>
+     * @param ?int $skipCustomerId the pro's own customer account (their taps are not demand)
+     * @param int $myCustomers out: different customers behind the pro's own categories
+     * @return list<array{category_code: string, searches: int, bookings: int, unserved: int, customers: int, mine: bool}>
      */
-    public function near(float $lat, float $lng, int $radiusKm, array $myCodes, int $days = 7): array
-    {
+    public function near(
+        float $lat,
+        float $lng,
+        int $radiusKm,
+        array $myCodes,
+        int $days = 7,
+        ?int $skipCustomerId = null,
+        int &$myCustomers = 0,
+    ): array {
+        $myCustomers = 0;
         if (!$this->isAvailable()) {
             return [];
         }
@@ -125,7 +135,7 @@ final class DemandRepository
         $cityIn = $nearCities === [] ? '0' : implode(',', $nearCities);
 
         $stmt = $this->db->prepare(
-            "SELECT category_code, city_id, lat, lng, source, was_available
+            "SELECT category_code, city_id, lat, lng, customer_id, source, was_available
              FROM customer_demand_events
              WHERE created_at >= (NOW() - INTERVAL {$days} DAY)
                AND (
@@ -136,7 +146,11 @@ final class DemandRepository
         $stmt->execute([$lat - $dLat, $lat + $dLat, $lng - $dLng, $lng + $dLng]);
 
         $by = [];
+        $people = [];
         foreach ($stmt->fetchAll() as $r) {
+            if ($skipCustomerId !== null && (int) ($r['customer_id'] ?? 0) === $skipCustomerId) {
+                continue;
+            }
             $eLat = $r['lat'] !== null ? (float) $r['lat'] : null;
             $eLng = $r['lng'] !== null ? (float) $r['lng'] : null;
             if ($eLat === null || $eLng === null) {
@@ -151,7 +165,7 @@ final class DemandRepository
                 continue;
             }
             $code = (string) $r['category_code'];
-            $by[$code] ??= ['category_code' => $code, 'searches' => 0, 'bookings' => 0, 'unserved' => 0, 'mine' => in_array($code, $myCodes, true)];
+            $by[$code] ??= ['category_code' => $code, 'searches' => 0, 'bookings' => 0, 'unserved' => 0, 'customers' => 0, 'mine' => in_array($code, $myCodes, true)];
             if ($r['source'] === 'booking') {
                 $by[$code]['bookings']++;
             } else {
@@ -160,7 +174,17 @@ final class DemandRepository
             if ((int) $r['was_available'] === 0) {
                 $by[$code]['unserved']++;
             }
+            // Signed out: the same ~1 km spot counts as one customer.
+            $people[$code][$r['customer_id'] !== null ? 'c' . $r['customer_id'] : "s{$eLat},{$eLng}"] = true;
         }
+        $mine = [];
+        foreach ($people as $code => $keys) {
+            $by[$code]['customers'] = count($keys);
+            if ($by[$code]['mine']) {
+                $mine += $keys;
+            }
+        }
+        $myCustomers = count($mine);
 
         $out = array_values($by);
         usort($out, static fn (array $a, array $b): int => ($b['searches'] + $b['bookings']) <=> ($a['searches'] + $a['bookings']));

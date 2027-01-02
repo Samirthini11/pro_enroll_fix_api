@@ -120,6 +120,11 @@ final class HomeJobsScreen extends ScreenHandler
 
             'offers' => $offers,
 
+            'scheduled_jobs' => array_map(
+                static fn (array $row) => $bookings->scheduledPayload($row, $proLat, $proLng),
+                $bookings->listScheduledForProfessional((int) $pro['id']),
+            ),
+
             'active_job' => $active,
 
             'job_history' => $history,

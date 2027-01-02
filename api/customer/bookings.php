@@ -92,6 +92,11 @@ final class BookingsEndpoint
                 return;
             }
 
+            if (!ProRepository::isBookable($pro)) {
+                Response::fail('This professional is not taking bookings right now.', 409, 'pro_unavailable');
+                return;
+            }
+
             // Dual-role: cannot book yourself.
             $callerPhone = (string) ($request->authUser['phone'] ?? '');
             $proPhone = (string) ($pro['phone_e164'] ?? '');

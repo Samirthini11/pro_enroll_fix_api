@@ -144,10 +144,18 @@ final class BookingRepository
     }
 
     /**
-     * Customer may cancel while waiting for accept (confirmed), or while en_route
-     * if the technician has not meaningfully moved for STUCK_CANCEL_MINUTES.
-     * Also blocked after DAILY_CANCEL_LIMIT cancels today.
+     * A job further away than this is accepted as "scheduled": it stays
+     * 'confirmed' with accepted_at set, and the pro is free for other work
+     * until they set off.
      */
+    public const SCHEDULE_AHEAD_MINUTES = 120;
+
+    /** Accepted but never started: closed this long after the visit time. */
+    private const SCHEDULED_NO_SHOW_HOURS = 3;
+
+    /** Two scheduled visits must be at least this far apart. */
+    private const SCHEDULE_GAP_MINUTES = 60;
+
     /** Statuses where the customer may still move the service pin. */
     private const RELOCATABLE_STATUSES = ['confirmed', 'en_route'];
 
@@ -187,6 +195,11 @@ final class BookingRepository
         return $row !== null && self::canCustomerRelocate($row);
     }
 
+    /**
+     * Customer may cancel while waiting for accept (confirmed), or while en_route
+     * if the technician has not meaningfully moved for STUCK_CANCEL_MINUTES.
+     * Also blocked after DAILY_CANCEL_LIMIT cancels today.
+     */
     public function cancelForCustomer(int $bookingId, int $customerId): bool
     {
         $row = $this->findByIdForCustomer($bookingId, $customerId);
@@ -517,12 +530,17 @@ final class BookingRepository
      */
     public function expireStaleConfirmedOffers(): int
     {
+        // An accepted (scheduled) visit gets extra time for the pro to set off.
+        $noShow = self::SCHEDULED_NO_SHOW_HOURS;
+        $deadline = $this->hasAcceptedAtColumn()
+            ? "IF(b.accepted_at IS NULL, NOW(), DATE_SUB(NOW(), INTERVAL {$noShow} HOUR))"
+            : 'NOW()';
         $stmt = $this->db->query(
             "SELECT b.*, c.full_name AS customer_name, c.phone_e164 AS customer_phone
              FROM service_bookings b
              INNER JOIN customers c ON c.id = b.customer_id
              WHERE b.status = 'confirmed'
-               AND COALESCE(b.scheduled_at, DATE_ADD(b.created_at, INTERVAL 1 HOUR)) < NOW()
+               AND COALESCE(b.scheduled_at, DATE_ADD(b.created_at, INTERVAL 1 HOUR)) < {$deadline}
              ORDER BY COALESCE(b.scheduled_at, b.created_at) ASC
              LIMIT 100"
         );
@@ -531,10 +549,12 @@ final class BookingRepository
             return 0;
         }
 
-        $reason = 'Offer expired — professional did not accept in time';
         $done = 0;
         foreach ($rows as $row) {
             $bookingId = (int) $row['id'];
+            $reason = self::isScheduled($row)
+                ? 'Professional did not start this visit'
+                : 'Offer expired — professional did not accept in time';
             if ($this->hasCancelReasonColumn() && $this->hasCancelledByColumns()) {
                 // Leave cancelled_by NULL so this does not count against daily cancel limits.
                 $upd = $this->db->prepare(
@@ -741,7 +761,7 @@ final class BookingRepository
             'services_total_paise' => (int) ($row['services_total_paise'] ?? 0),
             'total_due_paise' => self::totalDuePaise($row),
             // Never expose platform commission / pro credit to customers.
-            'status_label' => self::statusLabel((string) $row['status']),
+            'status_label' => self::customerLabel($row),
             'scheduled_at' => IstTime::format((string) $row['scheduled_at']),
             'accepted_at' => !empty($row['accepted_at'])
                 ? IstTime::format((string) $row['accepted_at'])
@@ -759,7 +779,12 @@ final class BookingRepository
                 'rating_count' => (int) ($row['pro_rating_count'] ?? 0),
                 'kyc_verified' => ($row['pro_kyc_status'] ?? '') === 'verified',
             ],
-            'tracking_steps' => self::trackingSteps($row['status']),
+            'tracking_steps' => array_map(
+                static fn (array $s): array => $s['key'] === 'confirmed' && $s['state'] === 'active'
+                    ? ['label' => self::customerLabel($row)] + $s
+                    : $s,
+                self::trackingSteps($row['status']),
+            ),
             'rating' => $rating === null ? null : [
                 'stars' => (int) $rating['stars'],
                 'review_text' => $rating['review_text'],
@@ -921,6 +946,22 @@ final class BookingRepository
         return $visitFee;
     }
 
+    /** @param array<string, mixed> $row */
+    public static function isScheduled(array $row): bool
+    {
+        return ($row['status'] ?? '') === 'confirmed' && !empty($row['accepted_at']);
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function customerLabel(array $row): string
+    {
+        if (($row['status'] ?? '') !== 'confirmed') {
+            return self::statusLabel((string) $row['status']);
+        }
+
+        return self::isScheduled($row) ? 'Accepted – scheduled' : 'Waiting for technician to accept';
+    }
+
     public static function statusLabel(string $status): string
     {
         return match ($status) {
@@ -999,7 +1040,7 @@ final class BookingRepository
              INNER JOIN customers c ON c.id = b.customer_id
              WHERE b.professional_id = ?
                AND b.status = 'confirmed'
-               AND b.category_code IN ($placeholders)
+               AND b.category_code IN ($placeholders){$this->notYetAcceptedSql()}
                AND COALESCE(b.scheduled_at, DATE_ADD(b.created_at, INTERVAL 1 HOUR)) >= NOW()
              ORDER BY b.created_at DESC"
         );
@@ -1067,7 +1108,7 @@ final class BookingRepository
                 ? (int) $row['commission_paise'] : null,
             'commission_waived' => !empty($row['commission_waived']),
             'status' => $dbStatus,
-            'status_label' => self::proHistoryStatusLabel($dbStatus),
+            'status_label' => self::isScheduled($row) ? 'Scheduled' : self::proHistoryStatusLabel($dbStatus),
             'visit_fee_paid' => !empty($row['visit_fee_paid']),
             'visit_fee_payment_method' => $row['visit_fee_payment_method'] ?? null,
             'rating_stars' => isset($row['rating_stars']) && $row['rating_stars'] !== null
@@ -1107,7 +1148,7 @@ final class BookingRepository
             "SELECT b.*, c.full_name AS customer_name, c.phone_e164 AS customer_phone
              FROM service_bookings b
              INNER JOIN customers c ON c.id = b.customer_id
-             WHERE b.id = ? AND b.professional_id = ? AND b.status = 'confirmed'
+             WHERE b.id = ? AND b.professional_id = ? AND b.status = 'confirmed'{$this->notYetAcceptedSql()}
              LIMIT 1"
         );
         $stmt->execute([$bookingId, $professionalId]);
@@ -1121,6 +1162,119 @@ final class BookingRepository
         }
 
         return $row;
+    }
+
+    private function notYetAcceptedSql(): string
+    {
+        return $this->hasAcceptedAtColumn() ? ' AND b.accepted_at IS NULL' : '';
+    }
+
+    /** True when accepting this offer now only reserves the visit time. */
+    public function isAdvanceVisit(array $row): bool
+    {
+        $at = strtotime((string) ($row['scheduled_at'] ?? ''));
+
+        return $this->hasAcceptedAtColumn()
+            && $at !== false
+            && $at > time() + self::SCHEDULE_AHEAD_MINUTES * 60;
+    }
+
+    /** Another accepted visit of this pro too close to the given time. */
+    public function hasScheduleConflict(int $professionalId, array $offer): bool
+    {
+        if (!$this->hasAcceptedAtColumn()) {
+            return false;
+        }
+        $stmt = $this->db->prepare(
+            "SELECT 1 FROM service_bookings
+             WHERE professional_id = ? AND id <> ? AND status = 'confirmed' AND accepted_at IS NOT NULL
+               AND ABS(TIMESTAMPDIFF(MINUTE, scheduled_at, ?)) < ? LIMIT 1"
+        );
+        $stmt->execute([$professionalId, (int) $offer['id'], $offer['scheduled_at'], self::SCHEDULE_GAP_MINUTES]);
+
+        return (bool) $stmt->fetchColumn();
+    }
+
+    /** Accept a future visit without heading out. */
+    public function scheduleOffer(int $bookingId, int $professionalId): ?array
+    {
+        $stmt = $this->db->prepare(
+            "UPDATE service_bookings
+             SET accepted_at = NOW(), updated_at = NOW()
+             WHERE id = ? AND professional_id = ? AND status = 'confirmed'
+               AND accepted_at IS NULL AND scheduled_at >= NOW()"
+        );
+        $stmt->execute([$bookingId, $professionalId]);
+
+        return $stmt->rowCount() > 0 ? $this->findScheduled($bookingId, $professionalId) : null;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function findScheduled(int $bookingId, int $professionalId): ?array
+    {
+        foreach ($this->listScheduledForProfessional($professionalId) as $row) {
+            if ((int) $row['id'] === $bookingId) {
+                return $row;
+            }
+        }
+
+        return null;
+    }
+
+    /** Accepted future visits, soonest first. @return list<array<string, mixed>> */
+    public function listScheduledForProfessional(int $professionalId): array
+    {
+        if (!$this->hasAcceptedAtColumn()) {
+            return [];
+        }
+        $this->expireStaleConfirmedOffers();
+        $stmt = $this->db->prepare(
+            "SELECT b.*, c.full_name AS customer_name, c.phone_e164 AS customer_phone
+             FROM service_bookings b
+             INNER JOIN customers c ON c.id = b.customer_id
+             WHERE b.professional_id = ? AND b.status = 'confirmed' AND b.accepted_at IS NOT NULL
+             ORDER BY b.scheduled_at ASC, b.id ASC"
+        );
+        $stmt->execute([$professionalId]);
+
+        return $stmt->fetchAll();
+    }
+
+    /** When the pro may set off for a scheduled visit (unix time). */
+    public static function startAllowedFrom(array $row): int
+    {
+        return (int) strtotime((string) $row['scheduled_at']) - self::SCHEDULE_AHEAD_MINUTES * 60;
+    }
+
+    /** @return array<string, mixed> */
+    public function scheduledPayload(array $row, ?float $proLat = null, ?float $proLng = null): array
+    {
+        return $this->offerPayload($row, $proLat, $proLng) + [
+            'can_start_from' => IstTime::formatTs(self::startAllowedFrom($row)),
+        ];
+    }
+
+    /** Scheduled visit → on the way. Null when it was cancelled meanwhile. */
+    public function startScheduled(int $bookingId, int $professionalId): ?array
+    {
+        $sets = ["status = 'en_route'", 'updated_at = NOW()'];
+        $params = [];
+        if ($this->hasProStuckTrackColumns()) {
+            $pro = (new ProRepository())->findById($professionalId);
+            [$lat, $lng] = $pro !== null ? ProRepository::resolveCoords($pro, 3600) : [null, null];
+            array_push($sets, 'pro_last_moved_at = NOW()', 'pro_track_lat = ?', 'pro_track_lng = ?');
+            array_push($params, $lat, $lng);
+        } else {
+            // accepted_at is then the clock of the "technician not moving" rule.
+            $sets[] = 'accepted_at = NOW()';
+        }
+        $stmt = $this->db->prepare(
+            'UPDATE service_bookings SET ' . implode(', ', $sets)
+            . " WHERE id = ? AND professional_id = ? AND status = 'confirmed' AND accepted_at IS NOT NULL"
+        );
+        $stmt->execute([...$params, $bookingId, $professionalId]);
+
+        return $stmt->rowCount() > 0 ? $this->findActiveForProfessional($professionalId, $bookingId) : null;
     }
 
     public function acceptOffer(int $bookingId, int $professionalId): ?array

@@ -271,7 +271,8 @@ Each endpoint returns screen payload for the matching Flutter screen.
 | PUT | `/v1/screens/home-profile` | 🔒 | Update profile |
 | GET | `/v1/screens/home-help` | — | Help / support content |
 | GET | `/v1/screens/job-offer/{offer_id}` | 🔒 | Job offer detail + timer; `is_customer_first_booking` is true when the customer has no earlier booking (cancelled ones ignored) |
-| POST | `/v1/screens/job-offer/{offer_id}/accept` | 🔒 | Accept offer |
+| POST | `/v1/screens/job-offer/{offer_id}/accept` | 🔒 | Accept offer. With `supports_schedule: true` a visit more than 2 h away is only reserved: returns `scheduled_job` instead of `active_job`; errors `schedule_conflict`, `job_in_progress` |
+| POST | `/v1/screens/job-offer/{offer_id}/start` | 🔒 | Set off for a scheduled job (from 2 h before the visit); errors `too_early`, `job_in_progress` |
 | POST | `/v1/screens/job-offer/{offer_id}/reject` | 🔒 | Reject offer |
 | GET | `/v1/screens/job-active` | 🔒 | Active job state |
 | PUT | `/v1/screens/job-active` | 🔒 | Update job status |
@@ -287,7 +288,7 @@ Set Postman variable `offer_id` (e.g. `offer_001`) for job-offer routes.
 |--------|------|------|---------|
 | GET | `/v1/customer/categories` | — | Service categories list |
 | GET | `/v1/customer/cities` | — | Cities (Pondicherry, Karaikal, …) |
-| GET | `/v1/customer/pros/search` | — | Search professionals (`?city=&category=`) |
+| GET | `/v1/customer/pros/search` | — | Search professionals (`?city=&category=`); `when=later` lists offline professionals who can be booked in advance |
 | GET | `/v1/customer/pros/{id}` | — | Pro public profile |
 | GET | `/v1/customer/bookings` | 🔒 | Customer booking list |
 | POST | `/v1/customer/bookings` | 🔒 | Create booking |

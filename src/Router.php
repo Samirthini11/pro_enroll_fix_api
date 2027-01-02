@@ -187,7 +187,7 @@ final class Router
             return;
         }
 
-        if (preg_match('#^POST /v1/screens/job-offer/([^/]+)/(accept|reject)$#', $key, $m)) {
+        if (preg_match('#^POST /v1/screens/job-offer/([^/]+)/(accept|reject|start)$#', $key, $m)) {
             (new JobOfferScreen())->handle($request);
             return;
         }

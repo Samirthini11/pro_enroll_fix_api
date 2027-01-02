@@ -155,6 +155,9 @@ final class ProRepository
     /** Minutes without heartbeat before an "online" pro is hidden from customers. */
     public const ONLINE_PRESENCE_TTL_MINUTES = 15;
 
+    /** Offline pros seen within this time can be booked in advance. */
+    public const ADVANCE_LAST_SEEN_DAYS = 30;
+
     /** Upper bound of a pro's work radius (onboard_location clamps to 1..25 km). */
     public const MAX_WORK_RADIUS_KM = 25;
 
@@ -605,6 +608,7 @@ final class ProRepository
         ?float $customerLng = null,
         ?int $excludeCustomerId = null,
         ?int $excludeProfessionalId = null,
+        bool $offlineOnly = false,
     ): array {
         $useGeo = $customerLat !== null && $customerLng !== null;
 
@@ -620,6 +624,16 @@ final class ProRepository
             $ttl = self::ONLINE_PRESENCE_TTL_MINUTES;
             $presenceFilter = " AND p.last_seen_at IS NOT NULL
               AND p.last_seen_at >= (NOW() - INTERVAL {$ttl} MINUTE)";
+        }
+
+        $onlineFilter = 'p.is_available = 1' . $presenceFilter . (new WorkingHoursRepository())->sqlNowFilter('p');
+        if ($offlineOnly) {
+            $onlineFilter = "NOT ({$onlineFilter})";
+            if ($this->hasLastSeenColumn()) {
+                // Long gone pros would never see the request.
+                $days = self::ADVANCE_LAST_SEEN_DAYS;
+                $onlineFilter .= " AND p.last_seen_at >= (NOW() - INTERVAL {$days} DAY)";
+            }
         }
 
         // Hide pros this customer already has an in-process booking with.
@@ -647,11 +661,9 @@ final class ProRepository
         $sql = 'SELECT DISTINCT p.* FROM professionals p
                 INNER JOIN professional_skills ps ON ps.professional_id = p.id
                 WHERE p.full_name IS NOT NULL
-                  AND p.is_available = 1
                   AND p.kyc_status = \'verified\''
             . $heldFilter
-            . $presenceFilter
-            . (new WorkingHoursRepository())->sqlNowFilter('p')
+            . ' AND ' . $onlineFilter
             . $busyProFilter
             . $selfFilter;
 
@@ -1062,11 +1074,22 @@ final class ProRepository
         if ($payload !== null) {
             $payload['services'] = (new ServicePriceRepository())->offeredByProfessional($id);
             $payload['online_now'] = $this->isOnlineNow($pro);
+            $payload['bookable'] = self::isBookable($pro);
             $hours = (new WorkingHoursRepository())->get($id);
             $payload['working_hours'] = $hours['set'] ? $hours['days'] : null;
         }
 
         return $payload;
+    }
+
+    /**
+     * Approved and not paused; may be offline (advance booking).
+     *
+     * @param array<string, mixed> $pro Row from professionals
+     */
+    public static function isBookable(array $pro): bool
+    {
+        return ($pro['kyc_status'] ?? '') === 'verified' && (int) ($pro['listing_held'] ?? 0) !== 1;
     }
 
     /**

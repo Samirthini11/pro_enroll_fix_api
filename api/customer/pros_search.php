@@ -54,6 +54,9 @@ final class ProsSearchEndpoint
             }
         }
 
+        // when=later: approved pros who are offline now but can be booked ahead.
+        $later = $request->input('when') === 'later';
+
         $results = $pros->searchForCustomer(
             $cityId,
             $category,
@@ -62,6 +65,7 @@ final class ProsSearchEndpoint
             $lng,
             $excludeCustomerId,
             $excludeProfessionalId,
+            $later,
         );
 
         foreach ($results as &$r) {
@@ -75,6 +79,7 @@ final class ProsSearchEndpoint
         unset($r);
 
         Response::ok([
+            'when' => $later ? 'later' : 'now',
             'city_id' => $cityId,
             'category_code' => $category,
             'total' => count($results),

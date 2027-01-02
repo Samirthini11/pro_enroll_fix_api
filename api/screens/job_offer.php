@@ -30,6 +30,7 @@ use ProEnroll\Api\Services\BookingRepository;
  * POST /v1/screens/job-offer/{id}/accept
 
  * POST /v1/screens/job-offer/{id}/reject
+ * POST /v1/screens/job-offer/{id}/start   (scheduled visit → on the way)
 
  */
 
@@ -121,8 +122,15 @@ final class JobOfferScreen extends ScreenHandler
 
         if ($request->method === 'POST' && str_ends_with($request->path, '/accept')) {
 
+            // A visit later than ~2 h is only reserved (older apps don't know
+            // scheduled jobs, so they keep the old behaviour).
+            $offer = $bookings->findOfferForProfessional($bookingId, $proId);
+            $schedule = $offer !== null
+                && $request->input('supports_schedule') === true
+                && $bookings->isAdvanceVisit($offer);
+
             // Block accept until the current job is completed / cancelled.
-            $current = $bookings->findActiveForProfessional($proId);
+            $current = $schedule ? null : $bookings->findActiveForProfessional($proId);
             if ($current !== null) {
                 Response::fail(
                     'Finish your current job before accepting a new one.',
@@ -132,7 +140,6 @@ final class JobOfferScreen extends ScreenHandler
                 return;
             }
 
-            $offer = $bookings->findOfferForProfessional($bookingId, $proId);
             if ($offer === null) {
                 Response::fail('Offer expired or already handled', 410, 'offer_expired');
                 return;
@@ -142,6 +149,30 @@ final class JobOfferScreen extends ScreenHandler
             $gate = $bookings->acceptWalletGate($proId, $visitFee);
             if (!$gate['ok']) {
                 Response::fail($gate['message'], 403, 'wallet_limit');
+                return;
+            }
+
+            if ($schedule) {
+                if ($bookings->hasScheduleConflict($proId, $offer)) {
+                    Response::fail(
+                        'You already have a scheduled job around this time.',
+                        409,
+                        'schedule_conflict',
+                    );
+                    return;
+                }
+                $row = $bookings->scheduleOffer($bookingId, $proId);
+                if ($row === null) {
+                    Response::fail('Offer expired or already handled', 410, 'offer_expired');
+                    return;
+                }
+                BookingPushNotifier::acceptedForCustomer($row, $pro);
+                Response::ok([
+                    'screen' => 'job_offer',
+                    'accepted' => true,
+                    'scheduled_job' => $bookings->scheduledPayload($row, $proLat, $proLng),
+                    'next_route' => '/home',
+                ]);
                 return;
             }
 
@@ -178,6 +209,35 @@ final class JobOfferScreen extends ScreenHandler
 
 
 
+        if ($request->method === 'POST' && str_ends_with($request->path, '/start')) {
+            $row = $bookings->findScheduled($bookingId, $proId);
+            if ($row === null) {
+                Response::fail('This job is no longer scheduled', 410, 'offer_expired');
+                return;
+            }
+            if ($bookings->findActiveForProfessional($proId) !== null) {
+                Response::fail('Finish your current job before starting this one.', 409, 'job_in_progress');
+                return;
+            }
+            $from = BookingRepository::startAllowedFrom($row);
+            if (time() < $from) {
+                Response::fail('You can start from ' . date('j M, g:i A', $from) . '.', 409, 'too_early');
+                return;
+            }
+            $started = $bookings->startScheduled($bookingId, $proId);
+            if ($started === null) {
+                Response::fail('This job is no longer scheduled', 410, 'offer_expired');
+                return;
+            }
+            BookingPushNotifier::statusForCustomer($started, 'on_the_way', $pro);
+            Response::ok([
+                'screen' => 'job_offer',
+                'active_job' => $bookings->activeJobPayload($started, $proLat, $proLng),
+                'next_route' => '/job/active',
+            ]);
+            return;
+        }
+
         if ($request->method === 'POST' && str_ends_with($request->path, '/reject')) {
 
             if ($bookings->professionalDailyCancelsRemaining($proId) <= 0) {
@@ -189,7 +249,8 @@ final class JobOfferScreen extends ScreenHandler
                 return;
             }
 
-            $offerRow = $bookings->findOfferForProfessional($bookingId, $proId);
+            $offerRow = $bookings->findOfferForProfessional($bookingId, $proId)
+                ?? $bookings->findScheduled($bookingId, $proId);
             if (!$bookings->rejectOffer($bookingId, $proId)) {
 
                 Response::fail('Offer not found or already handled', 404);
